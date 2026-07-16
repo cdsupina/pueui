@@ -9,7 +9,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             "--help" | "-h" => {
-                println!("{HELP_TEXT}");
+                println!("Usage: pueui [--version | --help]\n\n{HELP_TEXT}");
                 return Ok(());
             }
             other => {

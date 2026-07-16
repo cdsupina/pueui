@@ -1,16 +1,60 @@
 //! Rendering. Pure function of the App state — testable with TestBackend.
 
+use std::sync::OnceLock;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use crate::app::{App, Modal};
+use crate::app::{App, Modal, snip};
 use crate::pueue::{Kind, Outcome, fmt_secs};
+
+/// Honor NO_COLOR (no-color.org) and TERM=dumb: emit no colors/attributes.
+fn plain() -> bool {
+    static PLAIN: OnceLock<bool> = OnceLock::new();
+    *PLAIN.get_or_init(|| {
+        std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").is_ok_and(|t| t == "dumb")
+    })
+}
+
+fn fg(color: Color) -> Style {
+    if plain() {
+        Style::new()
+    } else {
+        Style::new().fg(color)
+    }
+}
+
+fn dim() -> Style {
+    if plain() {
+        Style::new()
+    } else {
+        Style::new().add_modifier(Modifier::DIM)
+    }
+}
+
+fn bold(style: Style) -> Style {
+    if plain() {
+        style
+    } else {
+        style.add_modifier(Modifier::BOLD)
+    }
+}
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    if area.width < 40 || area.height < 7 {
+        let msg = Paragraph::new(format!(
+            "pueui: terminal too small ({}x{}, need 40x7) — q quits",
+            area.width, area.height
+        ))
+        .wrap(Wrap { trim: false });
+        f.render_widget(msg, area);
+        return;
+    }
+
     if app.fullscreen_log {
         draw_log(f, app, area);
     } else {
@@ -32,52 +76,94 @@ pub fn draw(f: &mut Frame, app: &App) {
     match &app.modal {
         Modal::None => {}
         Modal::Help => draw_help(f, area),
-        Modal::Confirm { prompt, .. } => draw_dialog(f, area, "confirm", prompt, Color::Red),
-        Modal::Add { input } => draw_dialog(
+        Modal::Confirm { prompt, .. } => {
+            draw_dialog(f, area, "confirm", prompt, Color::Red, Alignment::Center)
+        }
+        Modal::Add { input } => {
+            let title = format!("add to '{}' · runs in {}", dialog_group(app), cwd_tail());
+            draw_dialog(
+                f,
+                area,
+                &title,
+                &format!("$ {input}▏"),
+                Color::Cyan,
+                Alignment::Left,
+            )
+        }
+        Modal::Filter { input } => draw_dialog(
             f,
             area,
-            "add task (Enter to queue, Esc to cancel)",
-            &format!("$ {input}▏"),
+            "filter commands (Enter apply · Esc cancel)",
+            &format!("/{input}▏"),
             Color::Cyan,
+            Alignment::Left,
         ),
     }
 }
 
+fn dialog_group(app: &App) -> String {
+    app.filter
+        .clone()
+        .or_else(|| app.selected_task().map(|t| t.group.clone()))
+        .unwrap_or_else(|| "default".to_string())
+}
+
+fn cwd_tail() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "?".into())
+}
+
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
-    let mut spans = vec![Span::styled(" pueui ", Style::new().bold().fg(Color::Cyan))];
-    for (i, name) in app.group_names().iter().enumerate() {
-        let selected = i == app.filter;
+    let mut spans = vec![Span::styled(" pueui ", bold(fg(Color::Cyan)))];
+    let names = app.group_names();
+    let all_selected = app.filter.is_none();
+    let mut style = fg(Color::Gray);
+    if all_selected {
+        style = bold(style.add_modifier(Modifier::REVERSED));
+    }
+    spans.push(Span::styled(" All ", style));
+    spans.push(Span::raw(" "));
+    for name in &names {
+        let selected = app.filter.as_deref() == Some(name);
         let (paused, parallel) = app
             .state
             .as_ref()
             .and_then(|s| s.groups.get(name))
             .map(|g| (g.status == "Paused", g.parallel_tasks))
             .unwrap_or((false, 0));
-        let label = if i == 0 {
-            " All ".to_string()
-        } else if paused {
-            format!(" {name}⏸{parallel} ")
+        let slots = if parallel == 0 {
+            "∞".to_string()
         } else {
-            format!(" {name}·{parallel} ")
+            parallel.to_string()
+        };
+        let label = if paused {
+            format!(" {name}⏸{slots} ")
+        } else {
+            format!(" {name}·{slots} ")
         };
         let mut style = if paused {
-            Style::new().fg(Color::Yellow)
+            fg(Color::Yellow)
         } else {
-            Style::new().fg(Color::Green)
+            fg(Color::Green)
         };
-        if i == 0 {
-            style = Style::new().fg(Color::Gray);
-        }
         if selected {
-            style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+            style = bold(style.add_modifier(Modifier::REVERSED));
         }
         spans.push(Span::styled(label, style));
         spans.push(Span::raw(" "));
     }
+    if let Some(secs) = app.stale_secs() {
+        spans.push(Span::styled(
+            format!(" data {secs}s stale "),
+            bold(fg(Color::Red)),
+        ));
+    }
     if let Some(err) = &app.fetch_error {
         spans.push(Span::styled(
-            format!(" {err} "),
-            Style::new().fg(Color::Red).bold(),
+            format!(" {} ", snip(err, 60)),
+            bold(fg(Color::Red)),
         ));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -85,19 +171,23 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
 
 fn status_cell(task: &crate::pueue::Task) -> Span<'static> {
     match task.kind() {
-        Kind::Running => Span::styled("▶ run   ", Style::new().fg(Color::Green).bold()),
-        Kind::Queued => Span::styled("· queued", Style::new().fg(Color::DarkGray)),
-        Kind::Paused => Span::styled("⏸ paused", Style::new().fg(Color::Yellow)),
-        Kind::Stashed => Span::styled("⚑ stash ", Style::new().fg(Color::Magenta)),
+        Kind::Running => Span::styled("▶ run", bold(fg(Color::Green))),
+        Kind::Queued => Span::styled("· queued", fg(Color::DarkGray)),
+        Kind::Paused => Span::styled("⏸ paused", fg(Color::Yellow)),
+        Kind::Stashed => Span::styled("⚑ stash", fg(Color::Magenta)),
+        Kind::Locked => Span::styled("~ locked", fg(Color::Yellow)),
         Kind::Done => match task.outcome() {
-            Some(Outcome::Success) => Span::styled("✔ ok    ", Style::new().fg(Color::Green).dim()),
-            Some(Outcome::Failed(code)) => {
-                Span::styled(format!("✘ fail:{code}"), Style::new().fg(Color::Red))
-            }
-            Some(Outcome::Killed) => Span::styled("✘ killed", Style::new().fg(Color::Red).dim()),
-            Some(Outcome::Other(s)) => {
-                Span::styled(format!("✘ {s}"), Style::new().fg(Color::Red).dim())
-            }
+            Some(Outcome::Success) => Span::styled(
+                "✔ ok",
+                fg(Color::Green).add_modifier(if plain() {
+                    Modifier::empty()
+                } else {
+                    Modifier::DIM
+                }),
+            ),
+            Some(Outcome::Failed(code)) => Span::styled(format!("✘ {code}"), fg(Color::Red)),
+            Some(Outcome::Killed) => Span::styled("✘ killed", fg(Color::Red)),
+            Some(Outcome::Other(s)) => Span::styled(format!("✘ {}", snip(&s, 8)), fg(Color::Red)),
             None => Span::raw("done"),
         },
         Kind::Other => Span::raw("?"),
@@ -106,25 +196,56 @@ fn status_cell(task: &crate::pueue::Task) -> Span<'static> {
 
 fn draw_table(f: &mut Frame, app: &App, area: Rect) {
     let tasks = app.visible_tasks();
+    let show_group = app.filter.is_none();
+
     let rows: Vec<Row> = tasks
         .iter()
         .map(|t| {
-            Row::new(vec![
+            // Queued/stashed rows show WAIT time, dimmed and parenthesized to
+            // distinguish it from run time.
+            let time = match t.kind() {
+                Kind::Queued | Kind::Stashed => Cell::from(Span::styled(
+                    t.elapsed_secs()
+                        .map(|s| format!("({})", fmt_secs(s)))
+                        .unwrap_or_default(),
+                    dim(),
+                )),
+                _ => Cell::from(t.elapsed_secs().map(fmt_secs).unwrap_or_default()),
+            };
+            let mut cells = vec![
                 Cell::from(t.id.to_string()),
                 Cell::from(status_cell(t)),
-                Cell::from(t.elapsed_secs().map(fmt_secs).unwrap_or_default()),
+                time,
                 Cell::from(t.command.clone()),
-                Cell::from(Span::styled(
-                    t.dir_tail().to_string(),
-                    Style::new().fg(Color::Blue),
-                )),
-                Cell::from(Span::styled(
-                    t.start_clock().unwrap_or_default(),
-                    Style::new().dim(),
-                )),
-            ])
+            ];
+            if show_group {
+                cells.push(Cell::from(Span::styled(t.group.clone(), fg(Color::Cyan))));
+            }
+            cells.push(Cell::from(Span::styled(
+                t.dir_tail().to_string(),
+                fg(Color::Blue),
+            )));
+            cells.push(Cell::from(Span::styled(
+                t.start_clock().unwrap_or_default(),
+                dim(),
+            )));
+            Row::new(cells)
         })
         .collect();
+
+    let mut header = vec!["id", "status", "time", "command"];
+    let mut widths = vec![
+        Constraint::Length(4),
+        Constraint::Length(10),
+        Constraint::Length(8),
+        Constraint::Min(28),
+    ];
+    if show_group {
+        header.push("group");
+        widths.push(Constraint::Length(9));
+    }
+    header.extend(["dir", "start"]);
+    widths.extend([Constraint::Length(18), Constraint::Length(8)]);
 
     let selected_row = app
         .selected
@@ -132,27 +253,19 @@ fn draw_table(f: &mut Frame, app: &App, area: Rect) {
     let mut state = TableState::default();
     state.select(selected_row);
 
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Length(4),
-            Constraint::Length(8),
-            Constraint::Length(7),
-            Constraint::Min(24),
-            Constraint::Length(26),
-            Constraint::Length(8),
-        ],
-    )
-    .header(
-        Row::new(vec!["id", "status", "time", "command", "dir", "start"])
-            .style(Style::new().fg(Color::Cyan).bold()),
-    )
-    .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-    .block(
-        Block::default()
-            .borders(Borders::TOP)
-            .title(format!(" tasks ({}) ", tasks.len())),
-    );
+    let title = match &app.search {
+        Some(s) => format!(
+            " tasks ({}) · filter: /{} (Esc clears) ",
+            tasks.len(),
+            snip(s, 24)
+        ),
+        None => format!(" tasks ({}) ", tasks.len()),
+    };
+
+    let table = Table::new(rows, widths)
+        .header(Row::new(header).style(bold(fg(Color::Cyan))))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .block(Block::default().borders(Borders::TOP).title(title));
 
     f.render_stateful_widget(table, area, &mut state);
 }
@@ -161,35 +274,37 @@ fn draw_log(f: &mut Frame, app: &App, area: Rect) {
     let title = match app.selected_task() {
         Some(t) => {
             let follow = if app.follow {
-                " · follow"
+                "follow"
             } else {
-                " · scroll (End to follow)"
+                "scroll (End to follow)"
             };
-            format!(" task {} log{follow} ", t.id)
+            let exit = if app.fullscreen_log {
+                " · Enter/Esc back"
+            } else {
+                ""
+            };
+            format!(" task {} log · {follow}{exit} ", t.id)
         }
         None => " log ".to_string(),
     };
 
     let inner_height = area.height.saturating_sub(1) as usize;
-    let inner_width = area.width.saturating_sub(1) as usize;
-    // Wrap-free tail: keep the last lines that fit, honoring the scroll offset.
+    // Tail the last lines that fit, honoring the scroll offset. Lines go to
+    // the Paragraph untruncated — ratatui clips by display width, which is
+    // unicode-safe (manual byte truncation panics on multibyte content).
     let lines: Vec<&str> = app.log.lines().collect();
     let end = lines.len().saturating_sub(app.log_offset);
     let start = end.saturating_sub(inner_height);
     let text: Vec<Line> = lines[start..end]
         .iter()
-        .map(|l| {
-            let mut l = l.to_string();
-            l.truncate(inner_width.max(8));
-            Line::from(l)
-        })
+        .map(|l| Line::from(l.to_string()))
         .collect();
 
     let para = Paragraph::new(text).block(
         Block::default()
             .borders(Borders::TOP)
             .title(title)
-            .title_style(Style::new().dim()),
+            .title_style(dim()),
     );
     f.render_widget(para, area);
 }
@@ -198,15 +313,18 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let line = match &app.toast {
         Some((msg, is_err, _)) => {
             let style = if *is_err {
-                Style::new().fg(Color::Red).bold()
+                bold(fg(Color::Red))
             } else {
-                Style::new().fg(Color::Green)
+                fg(Color::Green)
             };
-            Line::from(Span::styled(format!(" {msg}"), style))
+            Line::from(Span::styled(
+                format!(" {}", snip(msg, area.width as usize)),
+                style,
+            ))
         }
         None => Line::from(Span::styled(
-            " q quit  ? help  j/k select  Tab group  x kill  d rm  r restart  J/K reorder  G grp-pause  +/- slots  a add  c clean",
-            Style::new().dim(),
+            " q quit  ? help  / filter  Tab group  x kill  d rm  r restart  </> reorder  p pause grp  a add",
+            dim(),
         )),
     };
     f.render_widget(Paragraph::new(line), area);
@@ -223,29 +341,50 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-fn draw_dialog(f: &mut Frame, area: Rect, title: &str, body: &str, accent: Color) {
-    let rect = centered(area, (body.len() as u16 + 6).clamp(30, area.width), 5);
+fn draw_dialog(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    body: &str,
+    accent: Color,
+    align: Alignment,
+) {
+    // Width: content-sized, in [30, area.width] with saturating math — a
+    // huge body or a tiny terminal must never panic the sizing.
+    let want = body
+        .chars()
+        .count()
+        .saturating_add(6)
+        .min(u16::MAX as usize) as u16;
+    let w = want.clamp(30.min(area.width), area.width);
+    // Height grows with wrapped content, within what fits.
+    let inner_w = w.saturating_sub(2).max(1) as usize;
+    let rows = body.chars().count().div_ceil(inner_w) as u16;
+    let h = rows.saturating_add(2).clamp(3, area.height.min(8));
+    let rect = centered(area, w, h);
     f.render_widget(Clear, rect);
     let para = Paragraph::new(body.to_string())
         .wrap(Wrap { trim: false })
-        .alignment(Alignment::Center)
+        .alignment(align)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::new().fg(accent))
-                .title(format!(" {title} ")),
+                .border_style(fg(accent))
+                .title(format!(" {} ", snip(title, inner_w.saturating_sub(2)))),
         );
     f.render_widget(para, rect);
 }
 
 fn draw_help(f: &mut Frame, area: Rect) {
-    let rect = centered(area, 74, 18);
+    let rect = centered(area, 84.min(area.width), 22.min(area.height));
     f.render_widget(Clear, rect);
-    let para = Paragraph::new(crate::app::HELP_TEXT).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(Color::Cyan))
-            .title(" help (any key to close) "),
-    );
+    let para = Paragraph::new(crate::app::HELP_TEXT)
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(fg(Color::Cyan))
+                .title(" help (any key to close) "),
+        );
     f.render_widget(para, rect);
 }
