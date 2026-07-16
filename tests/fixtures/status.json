@@ -1,0 +1,471 @@
+{
+  "tasks": {
+    "0": {
+      "id": 0,
+      "created_at": "2026-07-15T19:49:41.630063264-05:00",
+      "original_command": "./scripts/run_e2e.sh ",
+      "command": "./scripts/run_e2e.sh ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T19:49:41.630062913-05:00",
+          "start": "2026-07-15T19:49:41.848530047-05:00",
+          "end": "2026-07-15T19:52:04.953428550-05:00",
+          "result": {
+            "Failed": 101
+          }
+        }
+      }
+    },
+    "1": {
+      "id": 1,
+      "created_at": "2026-07-15T19:54:28.922982113-05:00",
+      "original_command": "./scripts/run_e2e.sh ",
+      "command": "./scripts/run_e2e.sh ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T19:54:28.922981271-05:00",
+          "start": "2026-07-15T19:54:29.162708642-05:00",
+          "end": "2026-07-15T20:01:47.450614436-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "2": {
+      "id": 2,
+      "created_at": "2026-07-15T20:01:48.951992690-05:00",
+      "original_command": "/usr/bin/cargo clippy --workspace --all-targets --no-default-features --features debug -- -D warnings ",
+      "command": "/usr/bin/cargo clippy --workspace --all-targets --no-default-features --features debug -- -D warnings ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:01:48.951992369-05:00",
+          "start": "2026-07-15T20:01:48.956964644-05:00",
+          "end": "2026-07-15T20:02:04.617385870-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "3": {
+      "id": 3,
+      "created_at": "2026-07-15T20:02:05.038520150-05:00",
+      "original_command": "/usr/bin/cargo clippy --workspace --all-targets --no-default-features -- -D warnings ",
+      "command": "/usr/bin/cargo clippy --workspace --all-targets --no-default-features -- -D warnings ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:02:05.038519789-05:00",
+          "start": "2026-07-15T20:02:05.221836735-05:00",
+          "end": "2026-07-15T20:02:54.317963627-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "4": {
+      "id": 4,
+      "created_at": "2026-07-15T20:04:07.231951755-05:00",
+      "original_command": "/usr/bin/cargo test --workspace --no-default-features --features debug -j 4 ",
+      "command": "/usr/bin/cargo test --workspace --no-default-features --features debug -j 4 ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:04:07.231951384-05:00",
+          "start": "2026-07-15T20:04:07.483443318-05:00",
+          "end": "2026-07-15T20:17:23.861321312-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "5": {
+      "id": 5,
+      "created_at": "2026-07-15T20:17:25.823349700-05:00",
+      "original_command": "/usr/bin/cargo doc --workspace --no-deps --no-default-features --features debug ",
+      "command": "/usr/bin/cargo doc --workspace --no-deps --no-default-features --features debug ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:17:25.823276001-05:00",
+          "start": "2026-07-15T20:17:25.976782494-05:00",
+          "end": "2026-07-15T20:17:37.727857228-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "6": {
+      "id": 6,
+      "created_at": "2026-07-15T20:17:37.932007084-05:00",
+      "original_command": "./scripts/run_e2e.sh tests/e2e/scenarios/boot_smoke.py ",
+      "command": "./scripts/run_e2e.sh tests/e2e/scenarios/boot_smoke.py ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:17:37.932006774-05:00",
+          "start": "2026-07-15T20:17:38.030352647-05:00",
+          "end": "2026-07-15T20:17:44.958543411-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "7": {
+      "id": 7,
+      "created_at": "2026-07-15T20:17:45.999721564-05:00",
+      "original_command": "./scripts/run_e2e.sh ",
+      "command": "./scripts/run_e2e.sh ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:17:45.999721183-05:00",
+          "start": "2026-07-15T20:17:46.164811497-05:00",
+          "end": "2026-07-15T20:24:10.770466160-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "8": {
+      "id": 8,
+      "created_at": "2026-07-15T20:24:11.227074554-05:00",
+      "original_command": "./scripts/run_e2e.sh tests/e2e/scenarios/mods_character_tomlpatch.py tests/e2e/scenarios/mods_projectile_tomlpatch.py ",
+      "command": "./scripts/run_e2e.sh tests/e2e/scenarios/mods_character_tomlpatch.py tests/e2e/scenarios/mods_projectile_tomlpatch.py ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:24:11.227074263-05:00",
+          "start": "2026-07-15T20:24:11.374390281-05:00",
+          "end": "2026-07-15T20:24:24.638377357-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "9": {
+      "id": 9,
+      "created_at": "2026-07-15T20:24:25.340815861-05:00",
+      "original_command": "./scripts/run_e2e.sh tests/e2e/scenarios/projectile_kills_mob.py tests/e2e/scenarios/damage_numbers.py ",
+      "command": "./scripts/run_e2e.sh tests/e2e/scenarios/projectile_kills_mob.py tests/e2e/scenarios/damage_numbers.py ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:24:25.340815570-05:00",
+          "start": "2026-07-15T20:24:25.543328262-05:00",
+          "end": "2026-07-15T20:26:50.454132317-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "10": {
+      "id": 10,
+      "created_at": "2026-07-15T20:26:51.134679954-05:00",
+      "original_command": "/usr/bin/cargo build --target=wasm32-unknown-unknown --manifest-path /home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn/thetawave-test-game/Cargo.toml --profile wasm-release --no-default-features ",
+      "command": "/usr/bin/cargo build --target=wasm32-unknown-unknown --manifest-path /home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn/thetawave-test-game/Cargo.toml --profile wasm-release --no-default-features ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn/thetawave-test-game",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:26:51.134679623-05:00",
+          "start": "2026-07-15T20:26:51.359941776-05:00",
+          "end": "2026-07-15T20:29:31.017169030-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "11": {
+      "id": 11,
+      "created_at": "2026-07-15T20:29:32.704214471-05:00",
+      "original_command": "/usr/bin/cargo build --target=wasm32-unknown-unknown --manifest-path /home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn/thetawave-test-game/Cargo.toml --profile wasm-release --no-default-features --message-format=json ",
+      "command": "/usr/bin/cargo build --target=wasm32-unknown-unknown --manifest-path /home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn/thetawave-test-game/Cargo.toml --profile wasm-release --no-default-features --message-format=json ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn/thetawave-test-game",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:29:32.704138238-05:00",
+          "start": "2026-07-15T20:29:32.830558492-05:00",
+          "end": "2026-07-15T20:29:33.432843439-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "12": {
+      "id": 12,
+      "created_at": "2026-07-15T20:30:42.928772711-05:00",
+      "original_command": "/usr/bin/cargo run --release -p thetawave-packager -- desktop --archive ",
+      "command": "/usr/bin/cargo run --release -p thetawave-packager -- desktop --archive ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T20:30:42.928772401-05:00",
+          "start": "2026-07-15T20:30:43.033005542-05:00",
+          "end": "2026-07-15T20:30:55.682196943-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "13": {
+      "id": 13,
+      "created_at": "2026-07-15T23:35:57.694618733-05:00",
+      "original_command": "/usr/bin/cargo run -p thetawave-test-game ",
+      "command": "/usr/bin/cargo run -p thetawave-test-game ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T23:35:57.694618463-05:00",
+          "start": "2026-07-15T23:35:57.874326518-05:00",
+          "end": "2026-07-15T23:36:42.748724941-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "15": {
+      "id": 15,
+      "created_at": "2026-07-15T23:55:24.717677817-05:00",
+      "original_command": "sh -c echo\\ live-1\\;\\ sleep\\ 3\\;\\ echo\\ live-2\\;\\ exit\\ 7 ",
+      "command": "sh -c echo\\ live-1\\;\\ sleep\\ 3\\;\\ echo\\ live-2\\;\\ exit\\ 7 ",
+      "path": "/home/carlo/Projects/thetawave_game_starter",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-15T23:55:24.717677316-05:00",
+          "start": "2026-07-15T23:57:23.937720731-05:00",
+          "end": "2026-07-15T23:57:26.949731995-05:00",
+          "result": {
+            "Failed": 7
+          }
+        }
+      }
+    },
+    "16": {
+      "id": 16,
+      "created_at": "2026-07-16T00:03:02.940348882-05:00",
+      "original_command": "/usr/bin/cargo build --bin thetawave-test-game ",
+      "command": "/usr/bin/cargo build --bin thetawave-test-game ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/silly-sprouting-balloon",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-16T00:03:02.940347930-05:00",
+          "start": "2026-07-16T00:03:26.191045944-05:00",
+          "end": "2026-07-16T00:11:29.022659444-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "17": {
+      "id": 17,
+      "created_at": "2026-07-16T00:03:46.403022987-05:00",
+      "original_command": "/usr/bin/cargo build ",
+      "command": "/usr/bin/cargo build ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/synthetic-forging-tarjan/thetawave-test-game",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-16T00:03:46.403022626-05:00",
+          "start": "2026-07-16T00:11:29.024898491-05:00",
+          "end": "2026-07-16T00:19:28.044971173-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "19": {
+      "id": 19,
+      "created_at": "2026-07-16T00:10:27.804400825-05:00",
+      "original_command": "/usr/bin/cargo test -p thetawave-ui --no-default-features --features debug ",
+      "command": "/usr/bin/cargo test -p thetawave-ui --no-default-features --features debug ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/synthetic-forging-tarjan",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-16T00:10:27.804400434-05:00",
+          "start": "2026-07-16T00:19:28.052168079-05:00",
+          "end": "2026-07-16T00:21:31.592685795-05:00",
+          "result": "Success"
+        }
+      }
+    },
+    "20": {
+      "id": 20,
+      "created_at": "2026-07-16T00:15:34.648447672-05:00",
+      "original_command": "/usr/bin/cargo test -p thetawave-mobs -j 4 ",
+      "command": "/usr/bin/cargo test -p thetawave-mobs -j 4 ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-16T00:15:34.648447181-05:00",
+          "start": "2026-07-16T00:21:31.594863981-05:00",
+          "end": "2026-07-16T00:25:09.636683060-05:00",
+          "result": {
+            "Failed": 101
+          }
+        }
+      }
+    },
+    "21": {
+      "id": 21,
+      "created_at": "2026-07-16T00:20:55.134316987-05:00",
+      "original_command": "/usr/bin/cargo test --workspace --no-default-features --features debug -j 4 ",
+      "command": "/usr/bin/cargo test --workspace --no-default-features --features debug -j 4 ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/silly-sprouting-balloon",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Done": {
+          "enqueued_at": "2026-07-16T00:20:55.134316466-05:00",
+          "start": "2026-07-16T00:25:09.638604506-05:00",
+          "end": "2026-07-16T00:31:57.074733642-05:00",
+          "result": "Killed"
+        }
+      }
+    },
+    "22": {
+      "id": 22,
+      "created_at": "2026-07-16T00:22:05.976914534-05:00",
+      "original_command": "/usr/bin/cargo test -p thetawave-ui --no-default-features --features debug character_selection::tests -- --list ",
+      "command": "/usr/bin/cargo test -p thetawave-ui --no-default-features --features debug character_selection::tests -- --list ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/synthetic-forging-tarjan",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Queued": {
+          "enqueued_at": "2026-07-16T00:22:05.976914203-05:00"
+        }
+      }
+    },
+    "23": {
+      "id": 23,
+      "created_at": "2026-07-16T00:25:46.764486646-05:00",
+      "original_command": "/usr/bin/cargo test -p thetawave-mobs --test system_set_labels -j 4 ",
+      "command": "/usr/bin/cargo test -p thetawave-mobs --test system_set_labels -j 4 ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Queued": {
+          "enqueued_at": "2026-07-16T00:25:46.764486205-05:00"
+        }
+      }
+    },
+    "24": {
+      "id": 24,
+      "created_at": "2026-07-16T00:28:27.505831363-05:00",
+      "original_command": "/usr/bin/cargo test -p thetawave-mobs --test system_set_labels --no-default-features --features debug -j 4 ",
+      "command": "/usr/bin/cargo test -p thetawave-mobs --test system_set_labels --no-default-features --features debug -j 4 ",
+      "path": "/home/carlo/Projects/thetawave_game_starter/.claude/worktrees/peppy-weaving-kahn",
+      "envs": {},
+      "group": "cargo",
+      "dependencies": [],
+      "priority": 0,
+      "label": null,
+      "status": {
+        "Queued": {
+          "enqueued_at": "2026-07-16T00:28:27.505830962-05:00"
+        }
+      }
+    }
+  },
+  "groups": {
+    "cargo": {
+      "status": "Paused",
+      "parallel_tasks": 1
+    },
+    "default": {
+      "status": "Running",
+      "parallel_tasks": 1
+    }
+  }
+}
