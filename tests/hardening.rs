@@ -5,7 +5,9 @@ use pueui::app::{App, Modal};
 use pueui::pueue::{Kind, State};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 fn fixture() -> State {
     serde_json::from_str(include_str!("fixtures/status.json")).unwrap()
@@ -36,7 +38,30 @@ fn ctrl(c: char) -> KeyEvent {
 
 fn draw_at(app: &App, w: u16, h: u16) {
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
-    terminal.draw(|f| pueui::ui::draw(f, app)).unwrap();
+    terminal
+        .draw(|f| {
+            pueui::ui::draw(f, app);
+        })
+        .unwrap();
+}
+
+/// Draw and store the returned pane geometry, mirroring the run loop.
+fn draw_with_regions(app: &mut App, w: u16, h: u16) {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    let mut regions = pueui::ui::Regions::default();
+    terminal
+        .draw(|f| regions = pueui::ui::draw(f, app))
+        .unwrap();
+    app.regions = regions;
+}
+
+fn mouse(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    }
 }
 
 /// Crash 1+3 (review): dialogs on tiny terminals / huge bodies panicked in
@@ -211,7 +236,11 @@ fn fail_exit_code_visible() {
         let mut app = App::with_state(state);
         app.selected = Some(id);
         let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
-        terminal.draw(|f| pueui::ui::draw(f, &app)).unwrap();
+        terminal
+            .draw(|f| {
+                pueui::ui::draw(f, &app);
+            })
+            .unwrap();
         let content: String = terminal
             .backend()
             .buffer()
@@ -224,6 +253,232 @@ fn fail_exit_code_visible() {
             "exit code {code} rendered in table"
         );
     }
+}
+
+/// Wheel over the log pane scrolls the log; scrolling back down to the
+/// tail re-engages follow mode.
+#[test]
+fn wheel_over_log_scrolls_log() {
+    let mut app = App::with_state(fixture());
+    app.log = (0..100).map(|i| format!("line {i}\n")).collect();
+    draw_with_regions(&mut app, 120, 36);
+    let log = app.regions.log;
+    let selected = app.selected;
+    app.on_mouse(mouse(MouseEventKind::ScrollUp, log.x + 2, log.y + 1));
+    assert_eq!(app.log_offset, 3, "one wheel tick = 3 lines");
+    assert!(!app.follow, "scrolling up leaves follow mode");
+    assert_eq!(app.selected, selected, "selection untouched");
+    app.on_mouse(mouse(MouseEventKind::ScrollDown, log.x + 2, log.y + 1));
+    assert_eq!(app.log_offset, 0);
+    assert!(app.follow, "back at the tail re-engages follow");
+}
+
+/// Wheel over the task tables walks the selection, not the log.
+#[test]
+fn wheel_over_table_moves_selection() {
+    let mut app = App::with_state(fixture());
+    draw_with_regions(&mut app, 120, 36);
+    let ids: Vec<u64> = app.visible_tasks().iter().map(|t| t.id).collect();
+    app.selected = Some(ids[0]);
+    let (rows, _) = app.regions.rest_rows;
+    app.on_mouse(mouse(MouseEventKind::ScrollDown, rows.x + 2, rows.y));
+    assert_eq!(app.selected, Some(ids[1]), "wheel down selects next task");
+    app.on_mouse(mouse(MouseEventKind::ScrollUp, rows.x + 2, rows.y));
+    assert_eq!(app.selected, Some(ids[0]), "wheel up selects previous");
+    assert_eq!(app.log_offset, 0, "log untouched");
+}
+
+/// Clicking a task row selects that task, in both the pinned-active box and
+/// the history table.
+#[test]
+fn click_selects_task_row() {
+    let mut app = App::with_state(fixture_active());
+    draw_with_regions(&mut app, 140, 40);
+    let tasks: Vec<u64> = app.visible_tasks().iter().map(|t| t.id).collect();
+    let pinned = app
+        .visible_tasks()
+        .iter()
+        .take_while(|t| t.kind().is_active())
+        .count();
+    assert!(pinned >= 1, "fixture_active pins tasks");
+
+    let (rows, offset) = app.regions.active_rows;
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 2,
+        rows.y,
+    ));
+    assert_eq!(app.selected, Some(tasks[offset]), "active row 0 selected");
+
+    let (rows, offset) = app.regions.rest_rows;
+    assert!(rows.height >= 2, "history table has rows");
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 2,
+        rows.y + 1,
+    ));
+    assert_eq!(
+        app.selected,
+        Some(tasks[pinned + offset + 1]),
+        "history row 1 selected"
+    );
+}
+
+/// Clicking a group tab in the header switches the group filter; clicking
+/// All clears it. Wheel on the header cycles groups.
+#[test]
+fn header_tabs_respond_to_mouse() {
+    let mut app = App::with_state(fixture());
+    draw_with_regions(&mut app, 120, 36);
+    let y = app.regions.header.y;
+    let tabs = app.regions.tabs.clone();
+    let (x0, x1, name) = tabs.iter().find(|(_, _, g)| g.is_some()).unwrap().clone();
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        (x0 + x1) / 2,
+        y,
+    ));
+    assert_eq!(app.filter, name, "clicked group tab filters");
+    let (a0, a1, _) = tabs.iter().find(|(_, _, g)| g.is_none()).unwrap();
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        (a0 + a1) / 2,
+        y,
+    ));
+    assert_eq!(app.filter, None, "clicked All clears the filter");
+    app.on_mouse(mouse(MouseEventKind::ScrollDown, app.regions.header.x, y));
+    assert!(app.filter.is_some(), "wheel on header cycles groups");
+}
+
+/// Mouse input while a confirm dialog is open must be inert — a stray click
+/// can't confirm a kill or change the selection under the dialog.
+#[test]
+fn mouse_inert_during_confirm() {
+    let mut app = App::with_state(fixture());
+    draw_with_regions(&mut app, 120, 36);
+    let selected = app.selected;
+    app.modal = Modal::Confirm {
+        prompt: "kill?".into(),
+        args: vec![],
+    };
+    let (rows, _) = app.regions.rest_rows;
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 2,
+        rows.y,
+    ));
+    assert!(matches!(app.modal, Modal::Confirm { .. }), "dialog stays");
+    assert_eq!(app.selected, selected, "selection untouched");
+    // Help, by contrast, closes on click like it does on any key.
+    app.modal = Modal::Help;
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
+    assert!(matches!(app.modal, Modal::None), "click closes help");
+}
+
+/// Clicks outside any task row (below the list) change nothing.
+#[test]
+fn click_on_empty_space_is_noop() {
+    let mut app = App::with_state(fixture());
+    // Tall enough that the pane has more rows than the fixture's 23 tasks.
+    draw_with_regions(&mut app, 120, 60);
+    let selected = app.selected;
+    let (rows, _) = app.regions.rest_rows;
+    assert!(rows.height as usize > app.visible_tasks().len());
+    // Bottom of the history pane, far past the fixture's task count.
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 2,
+        rows.y + rows.height - 1,
+    ));
+    assert_eq!(app.selected, selected);
+}
+
+/// Dragging across the log selects text (endpoints inclusive, like a
+/// terminal); release copies it and keeps the highlight; a plain click or
+/// Esc clears it.
+#[test]
+fn log_drag_selects_and_copies() {
+    let mut app = App::with_state(fixture());
+    app.log = "alpha\nbravo charlie\ndelta\necho".into();
+    draw_with_regions(&mut app, 120, 36);
+    let r = app.regions.log_text;
+    // Press on "bravo…" (row 1) col 0, drag to "delta" (row 2) col 2.
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.x, r.y + 1));
+    app.on_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        r.x + 2,
+        r.y + 2,
+    ));
+    assert_eq!(app.selection_text().as_deref(), Some("bravo charlie\ndel"));
+    app.on_mouse(mouse(
+        MouseEventKind::Up(MouseButton::Left),
+        r.x + 2,
+        r.y + 2,
+    ));
+    assert!(app.selection.is_some(), "selection persists after copy");
+    assert!(app.toast.is_some(), "copy confirmed via toast");
+    // Dragging upward (reverse direction) must order endpoints correctly:
+    // from char 1 of "alpha" (inclusive) through char 0 of "bravo…".
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.x, r.y + 1));
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), r.x + 1, r.y));
+    assert_eq!(app.selection_text().as_deref(), Some("lpha\nb"));
+    // A plain click (no drag) just clears the highlight.
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.x, r.y));
+    app.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), r.x, r.y));
+    assert!(app.selection.is_none(), "click clears selection");
+    // Esc clears a selection too (before any other Esc behavior).
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.x, r.y));
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), r.x + 3, r.y));
+    assert!(app.selection.is_some());
+    app.on_key(key(KeyCode::Esc));
+    assert!(app.selection.is_none(), "Esc clears selection");
+}
+
+/// Column→char mapping honors wide (2-cell) characters, and dragging past
+/// the end of a line clamps to end-of-line.
+#[test]
+fn log_selection_handles_wide_chars() {
+    let mut app = App::with_state(fixture());
+    app.log = "日本語 ログ\nplain".into();
+    draw_with_regions(&mut app, 120, 36);
+    let r = app.regions.log_text;
+    // "日" covers cells 0-1, "本" cells 2-3: col 3 is still char 1.
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.x, r.y));
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), r.x + 3, r.y));
+    assert_eq!(app.selection_text().as_deref(), Some("日本"));
+    app.on_mouse(mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        r.x + 60,
+        r.y,
+    ));
+    assert_eq!(app.selection_text().as_deref(), Some("日本語 ログ"));
+}
+
+/// Selection maps through the scroll offset, works in fullscreen, and
+/// dragging past the top edge auto-scrolls while extending the selection.
+#[test]
+fn log_selection_respects_scroll_and_fullscreen() {
+    let mut app = App::with_state(fixture());
+    app.log = (0..100).map(|i| format!("line {i}\n")).collect();
+    app.fullscreen_log = true;
+    app.log_offset = 50;
+    app.follow = false;
+    draw_with_regions(&mut app, 80, 24);
+    let r = app.regions.log_text;
+    // 100 lines, offset 50, 23 text rows: the top row shows line 27.
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.x, r.y));
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), r.x + 6, r.y));
+    assert_eq!(app.selection_text().as_deref(), Some("line 27"));
+    // Drag above the pane: scrolls up one line and extends the selection.
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), r.x, r.y - 1));
+    assert_eq!(app.log_offset, 51, "dragging past the top auto-scrolls");
+    assert!(app.selection_text().unwrap().starts_with("line 26"));
+    // Esc clears the selection first; a second Esc exits fullscreen.
+    app.on_key(key(KeyCode::Esc));
+    assert!(app.selection.is_none());
+    assert!(app.fullscreen_log, "fullscreen survives the first Esc");
+    app.on_key(key(KeyCode::Esc));
+    assert!(!app.fullscreen_log);
 }
 
 /// PageUp scroll offset is clamped to the log length.

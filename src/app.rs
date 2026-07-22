@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
+use ratatui::layout::Position;
 
 use crate::pueue::{self, Kind, State};
 use crate::ui;
@@ -20,6 +24,10 @@ navigation   j/k arrows  select      gg / G     top / bottom of list
              /           filter by command text (Esc clears)
              Enter       fullscreen log          R  refresh now
 log pane     f / End     follow tail             PgUp/PgDn  scroll
+mouse        wheel       scroll log (over it) / walk tasks / cycle groups (header)
+             click       select a task · switch group tab · close help
+             drag in log select text; release copies it to the clipboard
+                         (OSC 52 + wl-copy/xclip; Esc or a click deselects)
 task         x  kill running/paused task         d  remove finished/queued
              r  restart a finished task (appears as a new task at the top)
              s  stash    u  enqueue stashed      < / >  move queued task
@@ -35,7 +43,7 @@ list:    running/paused tasks are pinned in the box on top; below them,
 logs come from `pueue log --json`; colors honor NO_COLOR / TERM=dumb.";
 
 const REFRESH_EVERY: Duration = Duration::from_millis(1000);
-const TOAST_FOR: Duration = Duration::from_secs(4);
+const TOAST_FOR: Duration = Duration::from_secs(2);
 const MAX_INPUT: usize = 500;
 
 pub enum Modal {
@@ -44,6 +52,26 @@ pub enum Modal {
     Confirm { prompt: String, args: Vec<String> },
     Add { input: String },
     Filter { input: String },
+}
+
+/// A mouse text selection over the log, in content coordinates
+/// (line index, char index within that line) — stable under scrolling.
+pub struct Selection {
+    pub anchor: (usize, usize),
+    pub head: (usize, usize),
+    /// True while the mouse button is still held.
+    pub dragging: bool,
+}
+
+impl Selection {
+    /// (start, end) with start <= end, regardless of drag direction.
+    pub fn ordered(&self) -> ((usize, usize), (usize, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
 }
 
 /// One background snapshot: the state fetch result plus, when a task was
@@ -96,6 +124,10 @@ pub struct App {
     pub fullscreen_log: bool,
     pub toast: Option<(String, bool, Instant)>, // (message, is_error, when)
     pub modal: Modal,
+    /// Mouse text selection over the log, if any.
+    pub selection: Option<Selection>,
+    /// Pane geometry from the last draw, for routing mouse events.
+    pub regions: ui::Regions,
     last_ok: Option<Instant>,
     pending_g: bool,
     refresher: Option<Refresher>,
@@ -121,6 +153,8 @@ impl App {
             fullscreen_log: false,
             toast: None,
             modal: Modal::None,
+            selection: None,
+            regions: ui::Regions::default(),
             last_ok: None,
             pending_g: false,
             refresher: None,
@@ -144,13 +178,19 @@ impl App {
             {
                 self.toast = None;
             }
-            terminal.draw(|f| ui::draw(f, &self))?;
-            if event::poll(Duration::from_millis(150))?
-                && let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-                && self.on_key(key)
-            {
-                return Ok(());
+            let mut regions = ui::Regions::default();
+            terminal.draw(|f| regions = ui::draw(f, &self))?;
+            self.regions = regions;
+            if event::poll(Duration::from_millis(150))? {
+                match event::read()? {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        if self.on_key(key) {
+                            return Ok(());
+                        }
+                    }
+                    Event::Mouse(m) => self.on_mouse(m),
+                    _ => {}
+                }
             }
         }
     }
@@ -177,7 +217,16 @@ impl App {
             }
             if let Some((id, text)) = log
                 && Some(id) == self.selected
+                // Freeze the log while a selection drag is in progress —
+                // content shifting mid-gesture would corrupt the copy.
+                && !self.selection.as_ref().is_some_and(|s| s.dragging)
             {
+                // A finished selection survives pure appends (line indices
+                // stay put); any other rewrite — the fetch is a rolling
+                // 400-line tail — shifts lines under it, so drop it.
+                if self.selection.is_some() && !text.starts_with(&self.log) {
+                    self.selection = None;
+                }
                 self.log = text;
                 if self.follow {
                     self.log_offset = 0;
@@ -257,6 +306,7 @@ impl App {
         self.selected = id;
         self.follow = true;
         self.log.clear();
+        self.selection = None;
         self.sync_want();
         self.poke();
     }
@@ -449,7 +499,9 @@ impl App {
             KeyCode::Char('q') => return true,
             KeyCode::Esc => {
                 // Esc never quits: close/back/clear, in that order.
-                if self.fullscreen_log {
+                if self.selection.is_some() {
+                    self.selection = None;
+                } else if self.fullscreen_log {
                     self.fullscreen_log = false;
                 } else if self.search.is_some() {
                     self.search = None;
@@ -486,17 +538,8 @@ impl App {
                 self.follow = true;
                 self.log_offset = 0;
             }
-            KeyCode::PageUp => {
-                self.follow = false;
-                let max = self.log.lines().count().saturating_sub(1);
-                self.log_offset = (self.log_offset + 10).min(max);
-            }
-            KeyCode::PageDown => {
-                self.log_offset = self.log_offset.saturating_sub(10);
-                if self.log_offset == 0 {
-                    self.follow = true;
-                }
-            }
+            KeyCode::PageUp => self.scroll_log(10),
+            KeyCode::PageDown => self.scroll_log(-10),
             KeyCode::Char('x') => {
                 if let Some(t) = self.selected_task() {
                     match t.kind() {
@@ -577,6 +620,190 @@ impl App {
         false
     }
 
+    /// Positive delta scrolls up (away from the tail, disabling follow);
+    /// negative scrolls back down, re-engaging follow at the bottom.
+    fn scroll_log(&mut self, delta: i64) {
+        if delta > 0 {
+            self.follow = false;
+            let max = self.log.lines().count().saturating_sub(1);
+            self.log_offset = (self.log_offset + delta as usize).min(max);
+        } else {
+            self.log_offset = self
+                .log_offset
+                .saturating_sub(delta.unsigned_abs() as usize);
+            if self.log_offset == 0 {
+                self.follow = true;
+            }
+        }
+    }
+
+    pub fn on_mouse(&mut self, ev: MouseEvent) {
+        let pos = Position::new(ev.column, ev.row);
+        // Modals: a click closes help (any key does); everything else stays
+        // keyboard-only so a stray click can't confirm a kill or edit input.
+        match &self.modal {
+            Modal::Help => {
+                if matches!(ev.kind, MouseEventKind::Down(_)) {
+                    self.modal = Modal::None;
+                }
+                return;
+            }
+            Modal::Confirm { .. } | Modal::Add { .. } | Modal::Filter { .. } => return,
+            Modal::None => {}
+        }
+        let (log, header) = (self.regions.log, self.regions.header);
+        match ev.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = matches!(ev.kind, MouseEventKind::ScrollUp);
+                if self.fullscreen_log || log.contains(pos) {
+                    self.scroll_log(if up { 3 } else { -3 });
+                } else if header.contains(pos) {
+                    self.cycle_group(if up { -1 } else { 1 });
+                } else {
+                    // Anywhere else (tables, footer): walk the task list,
+                    // matching what terminals fake via arrow keys.
+                    self.move_selection(if up { -1 } else { 1 });
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                if self.regions.log_text.contains(pos) {
+                    // Anchor a log text selection (a plain click, with no
+                    // drag before release, just clears the old one).
+                    self.selection = self.log_content_pos(pos).map(|p| Selection {
+                        anchor: p,
+                        head: p,
+                        dragging: true,
+                    });
+                } else if self.fullscreen_log {
+                    // Only the log is on screen; its title row is inert.
+                } else if header.contains(pos) {
+                    let tab = self
+                        .regions
+                        .tabs
+                        .iter()
+                        .find(|(x0, x1, _)| (*x0..*x1).contains(&ev.column))
+                        .map(|(_, _, group)| group.clone());
+                    if let Some(group) = tab {
+                        self.filter = group;
+                        self.select_default();
+                    }
+                } else if let Some(id) = self.task_at(pos) {
+                    self.select_id(Some(id));
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_selection(pos),
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(sel) = &mut self.selection
+                    && sel.dragging
+                {
+                    sel.dragging = false;
+                    if sel.anchor == sel.head {
+                        self.selection = None;
+                    } else {
+                        self.copy_selection();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Extend the active selection to the dragged-to position, auto-scrolling
+    /// when the drag leaves the pane vertically. The selection lives in
+    /// content coordinates, so scrolling extends it naturally.
+    fn drag_selection(&mut self, pos: Position) {
+        if !self.selection.as_ref().is_some_and(|s| s.dragging) {
+            return;
+        }
+        let r = self.regions.log_text;
+        let above_tail = self.log.lines().count().saturating_sub(self.log_offset);
+        if pos.y < r.y && above_tail > r.height as usize {
+            self.scroll_log(1);
+        } else if pos.y >= r.y.saturating_add(r.height) {
+            self.scroll_log(-1);
+        }
+        if let Some(p) = self.log_content_pos(pos)
+            && let Some(sel) = &mut self.selection
+        {
+            sel.head = p;
+        }
+    }
+
+    /// Map a screen position (clamped into the log text area) to content
+    /// coordinates. Char index == the line's char count means "end of line".
+    fn log_content_pos(&self, pos: Position) -> Option<(usize, usize)> {
+        let r = self.regions.log_text;
+        if r.width == 0 || r.height == 0 {
+            return None;
+        }
+        let lines: Vec<&str> = self.log.lines().collect();
+        if lines.is_empty() {
+            return None;
+        }
+        // Mirror draw_log's slice math: which content lines are on screen.
+        let end = lines.len().saturating_sub(self.log_offset);
+        let start = end.saturating_sub(r.height as usize);
+        let row = pos.y.clamp(r.y, r.y + r.height - 1) - r.y;
+        let line = (start + row as usize).min(lines.len() - 1);
+        let col = pos.x.clamp(r.x, r.x + r.width - 1) - r.x;
+        Some((line, char_at_col(lines[line], col as usize)))
+    }
+
+    /// The selected log text: endpoints inclusive, like terminal selection.
+    pub fn selection_text(&self) -> Option<String> {
+        let ((l0, c0), (l1, c1)) = self.selection.as_ref()?.ordered();
+        let lines: Vec<&str> = self.log.lines().collect();
+        let last = lines.len().checked_sub(1)?;
+        let (l0, l1) = (l0.min(last), l1.min(last));
+        if l0 == l1 {
+            let line = lines[l0];
+            return Some(line[byte_at(line, c0)..byte_at(line, c1 + 1)].to_string());
+        }
+        let mut out = lines[l0][byte_at(lines[l0], c0)..].to_string();
+        for line in &lines[l0 + 1..l1] {
+            out.push('\n');
+            out.push_str(line);
+        }
+        out.push('\n');
+        out.push_str(&lines[l1][..byte_at(lines[l1], c1 + 1)]);
+        Some(out)
+    }
+
+    fn copy_selection(&mut self) {
+        let Some(text) = self.selection_text() else {
+            return;
+        };
+        let lines = text.lines().count();
+        let msg = if lines <= 1 {
+            format!("copied {} chars", text.chars().count())
+        } else {
+            format!("copied {lines} lines")
+        };
+        // Only a real session (tests build App without a refresher) owns the
+        // terminal and should touch the system clipboard.
+        if self.refresher.is_some() {
+            osc52_copy(&text);
+            spawn_clipboard_tool(text);
+        }
+        self.toast_ok(msg);
+    }
+
+    /// Map a screen position to the task row rendered there, honoring each
+    /// table's scroll offset. Geometry comes from the last draw, and state
+    /// only refreshes between draws, so the mapping can't go stale.
+    fn task_at(&self, pos: Position) -> Option<u64> {
+        let tasks = self.visible_tasks();
+        let pinned = tasks.iter().take_while(|t| t.kind().is_active()).count();
+        let (active, rest) = tasks.split_at(pinned);
+        let hit = |(rect, offset): (ratatui::layout::Rect, usize), list: &[&crate::pueue::Task]| {
+            rect.contains(pos)
+                .then(|| offset + (pos.y - rect.y) as usize)
+                .and_then(|i| list.get(i))
+                .map(|t| t.id)
+        };
+        hit(self.regions.active_rows, active).or_else(|| hit(self.regions.rest_rows, rest))
+    }
+
     fn adjust_parallel(&mut self, delta: i64) {
         let group = self.target_group();
         let Some(current) = self
@@ -596,6 +823,81 @@ impl App {
             group,
         ]);
     }
+}
+
+/// OSC 52: ask the terminal itself to set the clipboard — dependency-free
+/// and it works over SSH. Called from the UI thread only, between frames, so
+/// the escape sequence can't interleave with ratatui's output. Terminals
+/// without support ignore it.
+fn osc52_copy(text: &str) {
+    const MAX: usize = 1_000_000; // huge payloads can wedge some terminals
+    if text.len() > MAX {
+        return;
+    }
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b]52;c;{b64}\x07");
+    let _ = out.flush();
+}
+
+/// Also hand the text to wl-copy/xclip/xsel when one is present — unlike
+/// OSC 52 these don't depend on terminal support (and have no size cap).
+/// Runs on a thread; the tools fork to serve the selection, so it's quick.
+fn spawn_clipboard_tool(text: String) {
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let x11 = std::env::var_os("DISPLAY").is_some();
+        let tools: [(bool, &str, &[&str]); 3] = [
+            (wayland, "wl-copy", &[]),
+            (x11, "xclip", &["-selection", "clipboard", "-in"]),
+            (x11, "xsel", &["--clipboard", "--input"]),
+        ];
+        for (available, cmd, args) in tools {
+            if !available {
+                continue;
+            }
+            let Ok(mut child) = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                continue;
+            };
+            let fed = child
+                .stdin
+                .take()
+                .is_some_and(|mut sin| sin.write_all(text.as_bytes()).is_ok());
+            if fed && child.wait().is_ok_and(|s| s.success()) {
+                return;
+            }
+        }
+    });
+}
+
+/// Byte offset of the `char_idx`-th char (the string's length if past end),
+/// for safe slicing at selection boundaries.
+pub fn byte_at(s: &str, char_idx: usize) -> usize {
+    s.char_indices().nth(char_idx).map_or(s.len(), |(b, _)| b)
+}
+
+/// Char index whose display cells cover screen column `col`; the line's char
+/// count if `col` is past the end of the text.
+fn char_at_col(line: &str, col: usize) -> usize {
+    let mut acc = 0;
+    for (i, ch) in line.chars().enumerate() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w > 0 && acc + w > col {
+            return i;
+        }
+        acc += w;
+    }
+    line.chars().count()
 }
 
 /// Char-boundary-safe prefix with ellipsis.

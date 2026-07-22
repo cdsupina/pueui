@@ -58,6 +58,19 @@ size 40x7.
 | `a` | add a task to the current group (runs in pueui's cwd — shown in the dialog) |
 | `R` refresh · `?` help · `q`/`Ctrl+C` quit | `Esc` closes/clears, never quits |
 
+Mouse: the wheel scrolls whatever is under the cursor — the log over the log pane
+(scrolling back to the bottom re-engages follow), the task selection over the
+tables, the group filter over the header. Clicking selects a task row or a group
+tab. While a confirm/input dialog is open the mouse is inert, so a stray click
+can never confirm an action.
+
+Copying: drag in the log pane (or the fullscreen log) to select text — dragging
+past the top/bottom edge auto-scrolls — and release to copy the selection to the
+system clipboard, via OSC 52 (the terminal sets the clipboard itself, so it works
+over SSH) plus `wl-copy`/`xclip`/`xsel` when installed. `Esc` or a plain click
+deselects. (Terminals also usually allow `Shift`+drag for native selection while
+mouse capture is active.)
+
 Group-level actions target the filtered group, or the selected task's group under "All".
 The All view shows a `group` column; queued rows show their wait time dimmed in parentheses.
 

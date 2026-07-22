@@ -984,10 +984,12 @@ name = "pueui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "jiff",
  "ratatui",
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

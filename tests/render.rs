@@ -58,7 +58,11 @@ fn renders_task_table() {
     let app = App::with_state(fixture());
     let backend = TestBackend::new(120, 36);
     let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|f| pueui::ui::draw(f, &app)).unwrap();
+    terminal
+        .draw(|f| {
+            pueui::ui::draw(f, &app);
+        })
+        .unwrap();
 
     let content = terminal
         .backend()
@@ -98,7 +102,11 @@ fn active_pinned_on_top_then_newest_first() {
 fn renders_active_box() {
     let app = App::with_state(fixture_with_running("5"));
     let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
-    terminal.draw(|f| pueui::ui::draw(f, &app)).unwrap();
+    terminal
+        .draw(|f| {
+            pueui::ui::draw(f, &app);
+        })
+        .unwrap();
     let content: String = terminal
         .backend()
         .buffer()

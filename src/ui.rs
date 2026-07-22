@@ -11,6 +11,33 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Table
 use crate::app::{App, Modal, snip};
 use crate::pueue::{Kind, Outcome, fmt_secs};
 
+/// Screen geometry captured while drawing, so mouse events can be routed to
+/// whatever is under the cursor. Zero-sized rects (the default) match nothing.
+#[derive(Default)]
+pub struct Regions {
+    pub header: Rect,
+    /// Group-tab hit boxes on the header row: x range → group (None = All).
+    pub tabs: Vec<(u16, u16, Option<String>)>,
+    /// Data-row areas of the pinned-active and history tables, each with the
+    /// table's scroll offset after render (offset + y-in-rect = list index).
+    pub active_rows: (Rect, usize),
+    pub rest_rows: (Rect, usize),
+    pub log: Rect,
+    /// The log pane's text rows only (below its title row) — the area where
+    /// mouse text selection is meaningful.
+    pub log_text: Rect,
+}
+
+/// The text rows of a log pane: everything below the Borders::TOP title row.
+fn log_text_of(area: Rect) -> Rect {
+    Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    )
+}
+
 /// Honor NO_COLOR (no-color.org) and TERM=dumb: emit no colors/attributes.
 fn plain() -> bool {
     static PLAIN: OnceLock<bool> = OnceLock::new();
@@ -43,7 +70,8 @@ fn bold(style: Style) -> Style {
     }
 }
 
-pub fn draw(f: &mut Frame, app: &App) {
+pub fn draw(f: &mut Frame, app: &App) -> Regions {
+    let mut regions = Regions::default();
     let area = f.area();
     if area.width < 40 || area.height < 7 {
         let msg = Paragraph::new(format!(
@@ -52,11 +80,13 @@ pub fn draw(f: &mut Frame, app: &App) {
         ))
         .wrap(Wrap { trim: false });
         f.render_widget(msg, area);
-        return;
+        return regions;
     }
 
     if app.fullscreen_log {
         draw_log(f, app, area);
+        regions.log = area;
+        regions.log_text = log_text_of(area);
     } else {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -67,9 +97,11 @@ pub fn draw(f: &mut Frame, app: &App) {
                 Constraint::Length(1),
             ])
             .split(area);
-        draw_header(f, app, chunks[0]);
-        draw_table(f, app, chunks[1]);
+        draw_header(f, app, chunks[0], &mut regions);
+        draw_table(f, app, chunks[1], &mut regions);
         draw_log(f, app, chunks[2]);
+        regions.log = chunks[2];
+        regions.log_text = log_text_of(chunks[2]);
         draw_footer(f, app, chunks[3]);
     }
 
@@ -99,6 +131,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             Alignment::Left,
         ),
     }
+    regions
 }
 
 fn dialog_group(app: &App) -> String {
@@ -115,8 +148,10 @@ fn cwd_tail() -> String {
         .unwrap_or_else(|| "?".into())
 }
 
-fn draw_header(f: &mut Frame, app: &App, area: Rect) {
+fn draw_header(f: &mut Frame, app: &App, area: Rect, regions: &mut Regions) {
+    regions.header = area;
     let mut spans = vec![Span::styled(" pueui ", bold(fg(Color::Cyan)))];
+    let mut x = area.x + spans[0].width() as u16;
     let names = app.group_names();
     let all_selected = app.filter.is_none();
     let mut style = fg(Color::Gray);
@@ -125,6 +160,8 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     }
     spans.push(Span::styled(" All ", style));
     spans.push(Span::raw(" "));
+    regions.tabs.push((x, x + 5, None));
+    x += 6; // " All " + separator
     for name in &names {
         let selected = app.filter.as_deref() == Some(name);
         let (paused, parallel) = app
@@ -151,7 +188,11 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
         if selected {
             style = bold(style.add_modifier(Modifier::REVERSED));
         }
-        spans.push(Span::styled(label, style));
+        let span = Span::styled(label, style);
+        let w = span.width() as u16;
+        regions.tabs.push((x, x + w, Some(name.clone())));
+        x += w + 1;
+        spans.push(span);
         spans.push(Span::raw(" "));
     }
     if let Some(secs) = app.stale_secs() {
@@ -226,7 +267,7 @@ fn task_row(t: &crate::pueue::Task, show_group: bool) -> Row<'static> {
     Row::new(cells)
 }
 
-fn draw_table(f: &mut Frame, app: &App, area: Rect) {
+fn draw_table(f: &mut Frame, app: &App, area: Rect, regions: &mut Regions) {
     let tasks = app.visible_tasks();
     let show_group = app.filter.is_none();
     // visible_tasks pins running/paused tasks first; render those in an
@@ -286,6 +327,16 @@ fn draw_table(f: &mut Frame, app: &App, area: Rect) {
         let mut state = TableState::default();
         state.select(select_in(active));
         f.render_stateful_widget(table, chunks[0], &mut state);
+        // Rows sit inside Borders::ALL: inset by 1 on every side.
+        regions.active_rows = (
+            Rect::new(
+                chunks[0].x + 1,
+                chunks[0].y + 1,
+                chunks[0].width.saturating_sub(2),
+                chunks[0].height.saturating_sub(2),
+            ),
+            state.offset(),
+        );
     }
 
     let title = match &app.search {
@@ -304,6 +355,16 @@ fn draw_table(f: &mut Frame, app: &App, area: Rect) {
     let mut state = TableState::default();
     state.select(select_in(rest));
     f.render_stateful_widget(table, rest_area, &mut state);
+    // Rows start below the top border (1) and the header row (1).
+    regions.rest_rows = (
+        Rect::new(
+            rest_area.x,
+            rest_area.y + 2,
+            rest_area.width,
+            rest_area.height.saturating_sub(2),
+        ),
+        state.offset(),
+    );
 }
 
 fn draw_log(f: &mut Frame, app: &App, area: Rect) {
@@ -331,9 +392,21 @@ fn draw_log(f: &mut Frame, app: &App, area: Rect) {
     let lines: Vec<&str> = app.log.lines().collect();
     let end = lines.len().saturating_sub(app.log_offset);
     let start = end.saturating_sub(inner_height);
+    let sel = app.selection.as_ref().map(|s| s.ordered());
     let text: Vec<Line> = lines[start..end]
         .iter()
-        .map(|l| Line::from(l.to_string()))
+        .enumerate()
+        .map(|(row, l)| {
+            let li = start + row;
+            match sel {
+                Some(((l0, c0), (l1, c1))) if l0 <= li && li <= l1 => {
+                    let from = if li == l0 { c0 } else { 0 };
+                    let to = (li == l1).then_some(c1 + 1);
+                    highlight_line(l, from, to)
+                }
+                _ => Line::from(l.to_string()),
+            }
+        })
         .collect();
 
     let para = Paragraph::new(text).block(
@@ -343,6 +416,29 @@ fn draw_log(f: &mut Frame, app: &App, area: Rect) {
             .title_style(dim()),
     );
     f.render_widget(para, area);
+}
+
+/// Split a log line into plain/REVERSED/plain spans for the selection
+/// covering chars [from, to) — `to = None` selects through end of line.
+/// REVERSED is used even in plain mode, like the table row highlight: it's
+/// interactive state, invisible without some attribute.
+fn highlight_line(line: &str, from: usize, to: Option<usize>) -> Line<'static> {
+    let a = crate::app::byte_at(line, from);
+    let b = to.map_or(line.len(), |t| crate::app::byte_at(line, t));
+    let reversed = Style::new().add_modifier(Modifier::REVERSED);
+    if line.is_empty() {
+        // A fully-selected empty line still needs a visible marker.
+        return Line::from(Span::styled(" ", reversed));
+    }
+    let mut spans = Vec::new();
+    if a > 0 {
+        spans.push(Span::raw(line[..a].to_string()));
+    }
+    spans.push(Span::styled(line[a..b].to_string(), reversed));
+    if b < line.len() {
+        spans.push(Span::raw(line[b..].to_string()));
+    }
+    Line::from(spans)
 }
 
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
