@@ -11,6 +11,21 @@ fn fixture() -> State {
     serde_json::from_str(include_str!("fixtures/status.json")).unwrap()
 }
 
+/// Fixture variant with running + paused tasks, so the pinned active box
+/// renders (the captured fixture has only Done/Queued tasks).
+fn fixture_active() -> State {
+    let mut state = fixture();
+    state.tasks.get_mut("5").unwrap().status = serde_json::json!({"Running": {
+        "start": "2026-07-16T10:00:00-05:00",
+        "enqueued_at": "2026-07-16T09:59:00-05:00"
+    }});
+    state.tasks.get_mut("9").unwrap().status = serde_json::json!({"Paused": {
+        "start": "2026-07-16T09:50:00-05:00",
+        "enqueued_at": "2026-07-16T09:49:00-05:00"
+    }});
+    state
+}
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
@@ -40,21 +55,25 @@ fn no_panic_at_any_size_with_any_modal() {
     ];
     for (w, h) in sizes {
         for modal in 0..4 {
-            let mut app = App::with_state(fixture());
-            app.modal = match modal {
-                0 => Modal::None,
-                1 => Modal::Help,
-                2 => Modal::Confirm {
-                    prompt: "kill 26 · a-fairly-long-command --with --flags? (y/n)".into(),
-                    args: vec![],
-                },
-                _ => Modal::Add {
-                    input: "x".repeat(600),
-                },
-            };
-            draw_at(&app, w, h);
-            app.fullscreen_log = true;
-            draw_at(&app, w, h);
+            // Sweep both without and with active tasks — the pinned active
+            // box adds its own layout math that must survive tiny sizes.
+            for state in [fixture(), fixture_active()] {
+                let mut app = App::with_state(state);
+                app.modal = match modal {
+                    0 => Modal::None,
+                    1 => Modal::Help,
+                    2 => Modal::Confirm {
+                        prompt: "kill 26 · a-fairly-long-command --with --flags? (y/n)".into(),
+                        args: vec![],
+                    },
+                    _ => Modal::Add {
+                        input: "x".repeat(600),
+                    },
+                };
+                draw_at(&app, w, h);
+                app.fullscreen_log = true;
+                draw_at(&app, w, h);
+            }
         }
     }
 }

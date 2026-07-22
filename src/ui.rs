@@ -194,44 +194,45 @@ fn status_cell(task: &crate::pueue::Task) -> Span<'static> {
     }
 }
 
+fn task_row(t: &crate::pueue::Task, show_group: bool) -> Row<'static> {
+    // Queued/stashed rows show WAIT time, dimmed and parenthesized to
+    // distinguish it from run time.
+    let time = match t.kind() {
+        Kind::Queued | Kind::Stashed => Cell::from(Span::styled(
+            t.elapsed_secs()
+                .map(|s| format!("({})", fmt_secs(s)))
+                .unwrap_or_default(),
+            dim(),
+        )),
+        _ => Cell::from(t.elapsed_secs().map(fmt_secs).unwrap_or_default()),
+    };
+    let mut cells = vec![
+        Cell::from(t.id.to_string()),
+        Cell::from(status_cell(t)),
+        time,
+        Cell::from(t.command.clone()),
+    ];
+    if show_group {
+        cells.push(Cell::from(Span::styled(t.group.clone(), fg(Color::Cyan))));
+    }
+    cells.push(Cell::from(Span::styled(
+        t.dir_tail().to_string(),
+        fg(Color::Blue),
+    )));
+    cells.push(Cell::from(Span::styled(
+        t.start_clock().unwrap_or_default(),
+        dim(),
+    )));
+    Row::new(cells)
+}
+
 fn draw_table(f: &mut Frame, app: &App, area: Rect) {
     let tasks = app.visible_tasks();
     let show_group = app.filter.is_none();
-
-    let rows: Vec<Row> = tasks
-        .iter()
-        .map(|t| {
-            // Queued/stashed rows show WAIT time, dimmed and parenthesized to
-            // distinguish it from run time.
-            let time = match t.kind() {
-                Kind::Queued | Kind::Stashed => Cell::from(Span::styled(
-                    t.elapsed_secs()
-                        .map(|s| format!("({})", fmt_secs(s)))
-                        .unwrap_or_default(),
-                    dim(),
-                )),
-                _ => Cell::from(t.elapsed_secs().map(fmt_secs).unwrap_or_default()),
-            };
-            let mut cells = vec![
-                Cell::from(t.id.to_string()),
-                Cell::from(status_cell(t)),
-                time,
-                Cell::from(t.command.clone()),
-            ];
-            if show_group {
-                cells.push(Cell::from(Span::styled(t.group.clone(), fg(Color::Cyan))));
-            }
-            cells.push(Cell::from(Span::styled(
-                t.dir_tail().to_string(),
-                fg(Color::Blue),
-            )));
-            cells.push(Cell::from(Span::styled(
-                t.start_clock().unwrap_or_default(),
-                dim(),
-            )));
-            Row::new(cells)
-        })
-        .collect();
+    // visible_tasks pins running/paused tasks first; render those in an
+    // emphasized bordered box so what's running is visible without scrolling.
+    let pinned = tasks.iter().take_while(|t| t.kind().is_active()).count();
+    let (active, rest) = tasks.split_at(pinned);
 
     let mut header = vec!["id", "status", "time", "command"];
     let mut widths = vec![
@@ -247,27 +248,62 @@ fn draw_table(f: &mut Frame, app: &App, area: Rect) {
     header.extend(["dir", "start"]);
     widths.extend([Constraint::Length(18), Constraint::Length(8)]);
 
-    let selected_row = app
-        .selected
-        .and_then(|id| tasks.iter().position(|t| t.id == id));
-    let mut state = TableState::default();
-    state.select(selected_row);
+    let select_in = |list: &[&crate::pueue::Task]| {
+        app.selected
+            .and_then(|id| list.iter().position(|t| t.id == id))
+    };
+
+    let mut rest_area = area;
+    if !active.is_empty() {
+        // Cap the box at half the pane so history stays usable; the table
+        // scrolls to the selection if there are more active tasks than fit.
+        let h = (active.len() as u16)
+            .saturating_add(2)
+            .min((area.height / 2).max(3));
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(h), Constraint::Min(0)])
+            .split(area);
+        rest_area = chunks[1];
+
+        let any_running = active.iter().any(|t| t.kind() == Kind::Running);
+        let (accent, icon) = if any_running {
+            (Color::Green, "▶")
+        } else {
+            (Color::Yellow, "⏸")
+        };
+        let table = Table::new(
+            active.iter().map(|t| task_row(t, show_group)),
+            widths.clone(),
+        )
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(bold(fg(accent)))
+                .title(format!(" {icon} active ({}) ", active.len())),
+        );
+        let mut state = TableState::default();
+        state.select(select_in(active));
+        f.render_stateful_widget(table, chunks[0], &mut state);
+    }
 
     let title = match &app.search {
         Some(s) => format!(
-            " tasks ({}) · filter: /{} (Esc clears) ",
-            tasks.len(),
+            " tasks ({}) · newest first · filter: /{} (Esc clears) ",
+            rest.len(),
             snip(s, 24)
         ),
-        None => format!(" tasks ({}) ", tasks.len()),
+        None => format!(" tasks ({}) · newest first ", rest.len()),
     };
 
-    let table = Table::new(rows, widths)
+    let table = Table::new(rest.iter().map(|t| task_row(t, show_group)), widths)
         .header(Row::new(header).style(bold(fg(Color::Cyan))))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
         .block(Block::default().borders(Borders::TOP).title(title));
-
-    f.render_stateful_widget(table, area, &mut state);
+    let mut state = TableState::default();
+    state.select(select_in(rest));
+    f.render_stateful_widget(table, rest_area, &mut state);
 }
 
 fn draw_log(f: &mut Frame, app: &App, area: Rect) {

@@ -21,7 +21,7 @@ navigation   j/k arrows  select      gg / G     top / bottom of list
              Enter       fullscreen log          R  refresh now
 log pane     f / End     follow tail             PgUp/PgDn  scroll
 task         x  kill running/paused task         d  remove finished/queued
-             r  restart a finished task (new task at the back)
+             r  restart a finished task (appears as a new task at the top)
              s  stash    u  enqueue stashed      < / >  move queued task
                                                         earlier / later
 group        p  pause/start group    +/-  parallel slots (0 = unlimited)
@@ -30,6 +30,8 @@ add          a  add a task to the current group (runs in pueui's cwd)
 misc         ?  help     q / Ctrl+C quit         Esc  close/clear (never quits)
 
 header:  name·N running / name⏸N paused, N = parallel slots (∞ = unlimited)
+list:    running/paused tasks are pinned in the box on top; below them,
+         tasks are newest → oldest (scroll down for older history)
 logs come from `pueue log --json`; colors honor NO_COLOR / TERM=dumb.";
 
 const REFRESH_EVERY: Duration = Duration::from_millis(1000);
@@ -202,13 +204,13 @@ impl App {
         }
     }
 
-    /// Prefer the running task, else the newest.
+    /// Prefer the running task, else the newest (top of the list).
     fn select_default(&mut self) {
         let tasks = self.visible_tasks();
         self.selected = tasks
             .iter()
             .find(|t| t.kind() == Kind::Running)
-            .or(tasks.last())
+            .or(tasks.first())
             .map(|t| t.id);
         self.sync_want();
     }
@@ -235,7 +237,10 @@ impl App {
                     .is_none_or(|n| t.command.to_lowercase().contains(n))
             })
             .collect();
-        tasks.sort_by_key(|t| t.id);
+        // Running/paused tasks pinned first, then everything newest → oldest:
+        // what's happening now is visible without scrolling, and scrolling
+        // down walks back through history.
+        tasks.sort_by_key(|t| (!t.kind().is_active(), std::cmp::Reverse(t.id)));
         tasks
     }
 
@@ -265,7 +270,7 @@ impl App {
         let cur = self
             .selected
             .and_then(|id| ids.iter().position(|&x| x == id))
-            .unwrap_or(ids.len().saturating_sub(1));
+            .unwrap_or(0);
         let next = (cur as i64 + delta).clamp(0, ids.len() as i64 - 1) as usize;
         self.select_id(Some(ids[next]));
     }

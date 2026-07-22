@@ -8,9 +8,11 @@ management actions on single keys.
 
 ```
  pueui  All  cargo·1  default·1
- tasks (4) ─────────────────────────────────────────────────────────────
+┌ ▶ active (1) ──────────────────────────────────────────────────────────┐
+│ 20  ▶ run     3m12s   cargo test -p thetawave-mobs cargo  peppy-… 00:24 │
+└─────────────────────────────────────────────────────────────────────────┘
+ tasks (3) · newest first ───────────────────────────────────────────────
   id  status    time    command                      group   dir      start
-  20  ▶ run     3m12s   cargo test -p thetawave-mobs cargo   peppy-…  00:24:11
   21  · queued  (1m02s) cargo test --workspace       cargo   silly-…
   16  ✔ ok      5m40s   cargo build --bin …          cargo   silly-…  00:03:26
  task 20 log · follow ──────────────────────────────────────────────────
@@ -18,6 +20,10 @@ management actions on single keys.
     ...
  q quit  ? help  / filter  Tab group  x kill  d rm  r restart  </> reorder
 ```
+
+Running and paused tasks are pinned in an emphasized box at the top; everything
+below is newest → oldest, so what's happening now is always visible and
+scrolling down walks back through history.
 
 ## Install
 
@@ -43,7 +49,7 @@ size 40x7.
 | `f` / `End` · `PgUp`/`PgDn` | follow log tail · scroll |
 | `x` | kill a running/paused task (confirm shows the command) |
 | `d` | remove a finished/queued/stashed task (confirm) |
-| `r` | restart a finished task (always as a new task at the back) |
+| `r` | restart a finished task (always as a new task, appears at the top) |
 | `s` / `u` | stash / enqueue |
 | `<` / `>` | move a queued task earlier / later in run order |
 | `p` | pause/start the current group |

@@ -49,6 +49,13 @@ pub enum Kind {
     Other,
 }
 
+impl Kind {
+    /// Running or paused — pinned to the emphasized section atop the task list.
+    pub fn is_active(self) -> bool {
+        matches!(self, Kind::Running | Kind::Paused)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Success,
