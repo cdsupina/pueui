@@ -182,14 +182,23 @@ impl App {
             terminal.draw(|f| regions = ui::draw(f, &self))?;
             self.regions = regions;
             if event::poll(Duration::from_millis(150))? {
-                match event::read()? {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
-                        if self.on_key(key) {
-                            return Ok(());
+                // Handle everything already queued before redrawing again.
+                // One draw per event cannot keep up with a trackpad's event
+                // rate over SSH: input backs up, and the log goes on
+                // scrolling long after the gesture stopped.
+                loop {
+                    match event::read()? {
+                        Event::Key(key) if key.kind == KeyEventKind::Press => {
+                            if self.on_key(key) {
+                                return Ok(());
+                            }
                         }
+                        Event::Mouse(m) => self.on_mouse(m),
+                        _ => {}
                     }
-                    Event::Mouse(m) => self.on_mouse(m),
-                    _ => {}
+                    if !event::poll(Duration::ZERO)? {
+                        break;
+                    }
                 }
             }
         }
