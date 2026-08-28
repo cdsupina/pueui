@@ -372,6 +372,10 @@ fn draw_log(f: &mut Frame, app: &App, area: Rect) {
         Some(t) => {
             let follow = if app.follow {
                 "follow"
+            } else if app.wants_full_log() {
+                // The scrollback fetch is not instant; say so rather than
+                // leaving the reader wondering if the top is really the top.
+                "scroll · loading history…"
             } else {
                 "scroll (End to follow)"
             };

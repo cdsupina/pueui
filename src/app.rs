@@ -24,6 +24,9 @@ navigation   j/k arrows  select      gg / G     top / bottom of list
              /           filter by command text (Esc clears)
              Enter       fullscreen log          R  refresh now
 log pane     f / End     follow tail             PgUp/PgDn  scroll
+             Home        jump to the first line of the log
+             scrolling back past the live tail loads up to 50k more lines
+             of history; a marked line shows where the cut landed
 mouse        wheel       scroll log (over it) / walk tasks / cycle groups (header)
              click       select a task · switch group tab · close help
              drag in log select text; release copies it to the clipboard
@@ -45,6 +48,10 @@ logs come from `pueue log --json`; colors honor NO_COLOR / TERM=dumb.";
 const REFRESH_EVERY: Duration = Duration::from_millis(1000);
 const TOAST_FOR: Duration = Duration::from_secs(2);
 const MAX_INPUT: usize = 500;
+
+/// How close to the top of the loaded tail scrolling may get before the
+/// scrollback window is pulled in behind it, so the wall is never hit.
+const SCROLLBACK_PREFETCH: usize = 50;
 
 pub enum Modal {
     None,
@@ -74,23 +81,30 @@ impl Selection {
     }
 }
 
-/// One background snapshot: the state fetch result plus, when a task was
-/// selected, that task's (id, log tail).
-type Snapshot = (Result<State, String>, Option<(u64, String)>);
+/// A refresh result: the daemon state, plus the selected task's log and
+/// whether that log is a scrollback fetch rather than the rolling tail.
+type Snapshot = (Result<State, String>, Option<(u64, String, bool)>);
 
 /// Background refresher: fetches state + the selected task's log off the UI
 /// thread, so a slow or hung daemon can never freeze input.
 struct Refresher {
     rx: Receiver<Snapshot>,
     want_id: Arc<AtomicI64>,
+    /// Set by the UI to upgrade the next fetch to the scrollback window.
+    want_full: Arc<AtomicBool>,
     poke: Arc<AtomicBool>,
 }
 
 fn spawn_refresher() -> Refresher {
     let want_id = Arc::new(AtomicI64::new(-1));
+    let want_full = Arc::new(AtomicBool::new(false));
     let poke = Arc::new(AtomicBool::new(true));
     let (tx, rx) = channel();
-    let (wid, pk) = (Arc::clone(&want_id), Arc::clone(&poke));
+    let (wid, wf, pk) = (
+        Arc::clone(&want_id),
+        Arc::clone(&want_full),
+        Arc::clone(&poke),
+    );
     std::thread::spawn(move || {
         let mut last = Instant::now() - REFRESH_EVERY;
         loop {
@@ -98,7 +112,12 @@ fn spawn_refresher() -> Refresher {
                 last = Instant::now();
                 let state = pueue::fetch_state().map_err(|e| e.to_string());
                 let id = wid.load(Ordering::Relaxed);
-                let log = (id >= 0).then(|| (id as u64, pueue::fetch_log(id as u64)));
+                // Claim the request only when a log is actually fetched, so
+                // it cannot be swallowed by a tick with nothing selected.
+                let log = (id >= 0).then(|| {
+                    let full = wf.swap(false, Ordering::Relaxed);
+                    (id as u64, pueue::fetch_log(id as u64, full), full)
+                });
                 if tx.send((state, log)).is_err() {
                     return;
                 }
@@ -106,7 +125,12 @@ fn spawn_refresher() -> Refresher {
             std::thread::sleep(Duration::from_millis(100));
         }
     });
-    Refresher { rx, want_id, poke }
+    Refresher {
+        rx,
+        want_id,
+        want_full,
+        poke,
+    }
 }
 
 pub struct App {
@@ -121,6 +145,13 @@ pub struct App {
     /// Lines scrolled up from the end of the log; 0 + follow = pinned to tail.
     pub log_offset: usize,
     pub follow: bool,
+    /// The held log is a scrollback fetch rather than the rolling tail.
+    pub log_full: bool,
+    /// A complete fetch has been asked for and has not come back yet.
+    full_pending: bool,
+    /// Home was pressed: hold the first line, including across the moment the
+    /// scrollback window lands and the content grows underneath.
+    pin_top: bool,
     pub fullscreen_log: bool,
     pub toast: Option<(String, bool, Instant)>, // (message, is_error, when)
     pub modal: Modal,
@@ -150,6 +181,9 @@ impl App {
             log: String::new(),
             log_offset: 0,
             follow: true,
+            log_full: false,
+            full_pending: false,
+            pin_top: false,
             fullscreen_log: false,
             toast: None,
             modal: Modal::None,
@@ -214,8 +248,11 @@ impl App {
         let Some(refresher) = &self.refresher else {
             return;
         };
-        let mut got = false;
-        while let Ok((state, log)) = refresher.rx.try_recv() {
+        // Drained up front: applying a snapshot needs &mut self, which cannot
+        // overlap the borrow of the receiver.
+        let snapshots: Vec<Snapshot> = refresher.rx.try_iter().collect();
+        let got = !snapshots.is_empty();
+        for (state, log) in snapshots {
             match state {
                 Ok(s) => {
                     self.state = Some(s);
@@ -224,29 +261,53 @@ impl App {
                 }
                 Err(e) => self.fetch_error = Some(e),
             }
-            if let Some((id, text)) = log
-                && Some(id) == self.selected
-                // Freeze the log while a selection drag is in progress —
-                // content shifting mid-gesture would corrupt the copy.
-                && !self.selection.as_ref().is_some_and(|s| s.dragging)
-            {
-                // A finished selection survives pure appends (line indices
-                // stay put); any other rewrite — the fetch is a rolling
-                // 400-line tail — shifts lines under it, so drop it.
-                if self.selection.is_some() && !text.starts_with(&self.log) {
-                    self.selection = None;
-                }
-                self.log = text;
-                if self.follow {
-                    self.log_offset = 0;
-                }
+            if let Some((id, text, full)) = log {
+                self.apply_log(id, text, full);
             }
-            got = true;
         }
         if got && (self.selected.is_none() || self.selected_task().is_none()) {
             self.select_default();
         }
         self.sync_want();
+    }
+
+    /// Take a freshly fetched log for `id` and decide whether it may replace
+    /// what is on screen. Separate from the channel plumbing so the rule is
+    /// testable without a live refresher thread.
+    pub fn apply_log(&mut self, id: u64, text: String, full: bool) {
+        if Some(id) != self.selected {
+            return;
+        }
+        // The request is answered either way: if the text is dropped below,
+        // the next scroll simply asks again.
+        if full {
+            self.full_pending = false;
+        }
+        // Freeze the log while a selection drag is in progress — content
+        // shifting mid-gesture would corrupt the copy.
+        let dragging = self.selection.as_ref().is_some_and(|s| s.dragging);
+        // Once scrolled back into loaded scrollback, ignore the rolling
+        // tail: swapping it in would collapse the history out from under the
+        // reader. Returning to the tail accepts them again.
+        let collapses = self.log_full && !full && self.log_offset > 0;
+        if dragging || collapses {
+            return;
+        }
+        // A finished selection survives pure appends (line indices stay put);
+        // any other rewrite — a rolling tail, or the swap to the scrollback
+        // window — shifts lines under it, so drop it.
+        if self.selection.is_some() && !text.starts_with(&self.log) {
+            self.selection = None;
+        }
+        self.log = text;
+        self.log_full = full;
+        if self.follow {
+            self.log_offset = 0;
+        } else if self.pin_top {
+            // The scrollback window landing grows the log underneath the
+            // viewport; Home means the start of the log, not of the tail.
+            self.log_offset = self.log.lines().count().saturating_sub(1);
+        }
     }
 
     fn sync_want(&self) {
@@ -265,11 +326,16 @@ impl App {
     /// Prefer the running task, else the newest (top of the list).
     fn select_default(&mut self) {
         let tasks = self.visible_tasks();
-        self.selected = tasks
+        let id = tasks
             .iter()
             .find(|t| t.kind() == Kind::Running)
             .or(tasks.first())
             .map(|t| t.id);
+        // Re-resolving to the same task must not discard loaded scrollback.
+        if id != self.selected {
+            self.selected = id;
+            self.reset_log_view();
+        }
         self.sync_want();
     }
 
@@ -316,8 +382,36 @@ impl App {
         self.follow = true;
         self.log.clear();
         self.selection = None;
+        self.reset_log_view();
         self.sync_want();
         self.poke();
+    }
+
+    /// Forget scrollback state tied to the previously selected task's log.
+    fn reset_log_view(&mut self) {
+        self.log_full = false;
+        self.full_pending = false;
+        self.pin_top = false;
+    }
+
+    /// Ask the refresher to upgrade the next fetch to the scrollback window.
+    /// Idempotent while one is outstanding — holding PgUp at the top must not
+    /// queue a stream of 50k-line fetches.
+    fn request_full_log(&mut self) {
+        if self.log_full || self.full_pending || self.selected.is_none() {
+            return;
+        }
+        self.full_pending = true;
+        if let Some(r) = &self.refresher {
+            r.want_full.store(true, Ordering::Relaxed);
+            r.poke.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// True while a scrollback fetch is outstanding; the title says so,
+    /// because pulling 50k lines through the daemon is not instant.
+    pub fn wants_full_log(&self) -> bool {
+        self.full_pending
     }
 
     fn move_selection(&mut self, delta: i64) {
@@ -545,10 +639,12 @@ impl App {
             KeyCode::Enter => self.fullscreen_log = !self.fullscreen_log,
             KeyCode::Char('f') | KeyCode::End => {
                 self.follow = true;
+                self.pin_top = false;
                 self.log_offset = 0;
             }
-            KeyCode::PageUp => self.scroll_log(10),
-            KeyCode::PageDown => self.scroll_log(-10),
+            KeyCode::Home => self.scroll_log_to_top(),
+            KeyCode::PageUp => self.scroll_log(self.log_page()),
+            KeyCode::PageDown => self.scroll_log(-self.log_page()),
             KeyCode::Char('x') => {
                 if let Some(t) = self.selected_task() {
                     match t.kind() {
@@ -631,11 +727,34 @@ impl App {
 
     /// Positive delta scrolls up (away from the tail, disabling follow);
     /// negative scrolls back down, re-engaging follow at the bottom.
+    /// One screenful of the log pane, for PgUp/PgDn. Falls back to a fixed
+    /// step before the first draw has reported any geometry.
+    fn log_page(&self) -> i64 {
+        let h = self.regions.log_text.height as i64;
+        if h > 1 { h - 1 } else { 10 }
+    }
+
+    /// Jump to the first line of the log. With only the tail loaded that is
+    /// the top of 400 lines, so pull the scrollback window in behind it and
+    /// stay pinned to the start once it lands.
+    fn scroll_log_to_top(&mut self) {
+        self.follow = false;
+        self.pin_top = true;
+        self.request_full_log();
+        self.log_offset = self.log.lines().count().saturating_sub(1);
+    }
+
     fn scroll_log(&mut self, delta: i64) {
+        self.pin_top = false;
         if delta > 0 {
             self.follow = false;
             let max = self.log.lines().count().saturating_sub(1);
             self.log_offset = (self.log_offset + delta as usize).min(max);
+            // Approaching the top of the rolling tail: pull the scrollback
+            // window in behind it, so history is not walled off there.
+            if self.log_offset + SCROLLBACK_PREFETCH >= max {
+                self.request_full_log();
+            }
         } else {
             self.log_offset = self
                 .log_offset
