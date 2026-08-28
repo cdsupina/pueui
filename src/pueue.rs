@@ -178,25 +178,115 @@ pub fn action(args: &[String]) -> Result<String> {
     })
 }
 
+/// Lines pulled on the follow path, cheap enough to refetch every second.
+const TAIL_LINES: usize = 400;
+
+/// Lines pulled on the scrollback path. Deliberately a line cap rather than
+/// `pueue log --full`: the daemon's JSON cannot be streamed, and pueue's own
+/// docs warn that `--full` on a huge log "can use all of your machine's RAM".
+/// Since scrolling triggers this fetch on its own, it has to be bounded at
+/// the source — 50k lines is far past any real build or test run.
+const SCROLLBACK_LINES: usize = 50_000;
+
+/// Second bound on a scrollback fetch, for logs with pathologically long
+/// lines that slip under [`SCROLLBACK_LINES`].
+pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
+
+/// Stands in for output dropped at either scrollback bound, so the gap is
+/// visible instead of silently swallowed.
+pub const TRUNCATED_MARKER: &str =
+    "\u{2026} earlier output dropped (scrollback limit reached) \u{2026}";
+
 /// Fetch a task's captured output through the daemon (`pueue log --json`),
 /// which respects the daemon's real configuration (custom pueue_directory,
 /// profiles, remote setups). Falls back to reading the default local log
 /// path for older pueue versions.
-pub fn fetch_log(id: u64) -> String {
-    let out = Command::new("pueue")
-        .args(["log", &id.to_string(), "--json", "--lines", "400"])
-        .output();
+///
+/// `full` asks for the scrollback window ([`SCROLLBACK_LINES`]) instead of
+/// the [`TAIL_LINES`] follow tail. It is requested on demand because it is
+/// far too expensive to run on every refresh.
+pub fn fetch_log(id: u64, full: bool) -> String {
+    let id_str = id.to_string();
+    // One line past the cap: getting it back is what proves there is more
+    // history behind it, which is what the marker reports.
+    let want = if full {
+        SCROLLBACK_LINES + 1
+    } else {
+        TAIL_LINES
+    };
+    let want_str = want.to_string();
+    // `--lines` is required either way: `--json` alone returns only a handful
+    // of trailing lines.
+    let args = ["log", &id_str, "--json", "--lines", &want_str];
+    let out = Command::new("pueue").args(args).output();
     if let Ok(out) = out
         && out.status.success()
         && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
         && let Some(s) = v
-            .get(id.to_string())
+            .get(&id_str)
             .and_then(|t| t.get("output"))
             .and_then(|o| o.as_str())
     {
-        return s.to_string();
+        return if full {
+            cap_tail(s, SCROLLBACK_LINES, MAX_LOG_BYTES)
+        } else {
+            s.to_string()
+        };
     }
-    log_tail_file(id, 64 * 1024)
+    let bytes = if full {
+        MAX_LOG_BYTES as u64
+    } else {
+        64 * 1024
+    };
+    log_tail_file(id, bytes)
+}
+
+/// Keep the last `max_lines` lines and `max_bytes` bytes of a scrollback
+/// fetch, marking the cut when either bound bites. Both limits are parameters
+/// rather than the consts so tests can exercise the boundaries cheaply.
+pub fn cap_tail(s: &str, max_lines: usize, max_bytes: usize) -> String {
+    let mut kept = s;
+    let mut cut = false;
+
+    let total = s.lines().count();
+    if total > max_lines {
+        let mut idx = 0;
+        for _ in 0..total - max_lines {
+            match kept[idx..].find('\n') {
+                Some(i) => idx += i + 1,
+                None => {
+                    idx = kept.len();
+                    break;
+                }
+            }
+        }
+        kept = &kept[idx..];
+        cut = true;
+    }
+
+    if kept.len() > max_bytes {
+        let from = kept.len() - max_bytes;
+        // Resume just past the first newline at or after the cut. b'\n' is
+        // ASCII, so the index is always a char boundary — slicing at a raw
+        // byte offset would panic on multibyte content — and the straddled
+        // line is dropped.
+        let start = match kept.as_bytes()[from..].iter().position(|&b| b == b'\n') {
+            Some(i) => from + i + 1,
+            // No line break in the kept window (one enormous line): step to
+            // the next char boundary rather than dropping everything.
+            None => (from..=kept.len())
+                .find(|&i| kept.is_char_boundary(i))
+                .unwrap_or(kept.len()),
+        };
+        kept = &kept[start..];
+        cut = true;
+    }
+
+    if cut {
+        format!("{TRUNCATED_MARKER}\n{kept}")
+    } else {
+        kept.to_string()
+    }
 }
 
 /// Default local log location (pueue's `dirs::data_local_dir()` layout).

@@ -46,7 +46,7 @@ size 40x7.
 | `Tab` / `Shift-Tab` | next / previous group filter (All → each group) |
 | `/` | filter tasks by command text (`Esc` clears) |
 | `Enter` | fullscreen log toggle |
-| `f` / `End` · `PgUp`/`PgDn` | follow log tail · scroll |
+| `f` / `End` · `PgUp`/`PgDn` · `Home` | follow log tail · page by a screenful · jump to the log's first line |
 | `x` | kill a running/paused task (confirm shows the command) |
 | `d` | remove a finished/queued/stashed task (confirm) |
 | `r` | restart a finished task (always as a new task, appears at the top) |
@@ -71,13 +71,29 @@ over SSH) plus `wl-copy`/`xclip`/`xsel` when installed. `Esc` or a plain click
 deselects. (Terminals also usually allow `Shift`+drag for native selection while
 mouse capture is active.)
 
+Scrollback: following a task costs one cheap 400-line tail per second, but
+scrolling back past that tail transparently pulls in a 50,000-line window, so
+the first error of a long `cargo test` run is always reachable. That window is
+a deliberate bound rather than `pueue log --full`, whose JSON cannot be
+streamed and which pueue itself warns can exhaust RAM on a huge log — and
+since scrolling triggers the fetch on its own, it has to be bounded at the
+source. A second 8 MB cap covers pathologically long lines. Whichever bound
+bites, the newest output is kept and the cut is marked in the pane. Back at
+the tail, the cheap refresh resumes.
+
+Because the window lands *behind* where you are reading, the viewport holds
+still rather than jumping — so `Home` is the way to reach the beginning of a
+long log, and it stays pinned to the first line as the history arrives.
+`PgUp`/`PgDn` move a screenful at a time.
+
 Group-level actions target the filtered group, or the selected task's group under "All".
 The All view shows a `group` column; queued rows show their wait time dimmed in parentheses.
 
 ## Development
 
 ```sh
-cargo test          # fixture parsing + TestBackend renders + hardening regression suite
+cargo test          # fixture parsing + TestBackend renders + hardening & scrollback suites
+cargo test -- --ignored   # plus a live daemon check; needs PUEUI_LIVE_TASK=<id>
 cargo clippy --all-targets -- -D warnings
 ```
 
@@ -86,7 +102,9 @@ variable-shape `status` field inspected lazily), `src/app.rs` the state machine,
 and background refresher, `src/ui.rs` pure rendering — all testable headlessly via
 `TestBackend`. The code was adversarially reviewed (correctness, pueue semantics verified
 against a live 4.0.4 daemon, interaction design, rendering robustness); the regression suite
-in `tests/hardening.rs` pins every crash and key-model defect that review found. A possible
+in `tests/hardening.rs` pins every crash and key-model defect that review found, and
+`tests/scrollback.rs` pins the log-window rules (including the `--lines` flag combination,
+since `pueue log --json` alone silently returns only a handful of trailing lines). A possible
 future upgrade is talking to the daemon via the `pueue-lib` socket protocol instead of the CLI.
 
 ## License
