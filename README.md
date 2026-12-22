@@ -88,3 +88,7 @@ and background refresher, `src/ui.rs` pure rendering — all testable headlessly
 against a live 4.0.4 daemon, interaction design, rendering robustness); the regression suite
 in `tests/hardening.rs` pins every crash and key-model defect that review found. A possible
 future upgrade is talking to the daemon via the `pueue-lib` socket protocol instead of the CLI.
+
+## License
+
+[MIT](LICENSE)
