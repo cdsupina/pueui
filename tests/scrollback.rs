@@ -6,7 +6,9 @@ use pueui::app::App;
 use pueui::pueue::{State, TRUNCATED_MARKER, cap_tail, fetch_log};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 fn fixture() -> State {
     serde_json::from_str(include_str!("fixtures/status.json")).unwrap()
@@ -17,13 +19,14 @@ fn key(code: KeyCode) -> KeyEvent {
 }
 
 /// Draw and store the returned pane geometry, mirroring the run loop.
-fn draw_with_regions(app: &mut App, w: u16, h: u16) {
+fn draw_with_regions(app: &mut App, w: u16, h: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
     let mut regions = pueui::ui::Regions::default();
     terminal
         .draw(|f| regions = pueui::ui::draw(f, app))
         .unwrap();
     app.regions = regions;
+    terminal.backend().to_string()
 }
 
 fn lines(n: usize) -> String {
@@ -219,7 +222,7 @@ fn cap_tail_survives_multibyte_at_every_boundary() {
 ///
 /// Pins the flag combination rather than the code path: `pueue log --json`
 /// on its own returns only a handful of trailing lines, and `--lines` caps it
-/// the same way, so without `--full` the scrollback would silently be a lie.
+/// the same way, so a too-small `--lines` would silently truncate scrollback.
 #[test]
 #[ignore = "needs a running pueued and PUEUI_LIVE_TASK"]
 fn live_full_fetch_reaches_past_the_tail() {
@@ -317,4 +320,55 @@ fn page_keys_step_by_the_pane_height() {
     assert_eq!(app.log_offset, page * 2);
     app.on_key(key(KeyCode::PageDown));
     assert_eq!(app.log_offset, page);
+}
+
+/// Home fills the pane from the first line down. Clamping the offset to the
+/// last line instead left line 0 alone above a blank pane.
+#[test]
+fn home_fills_the_pane() {
+    let mut app = App::with_state(fixture());
+    let id = app.selected.unwrap();
+    app.fullscreen_log = true;
+    app.apply_log(id, lines(400), false);
+    draw_with_regions(&mut app, 80, 20);
+    app.on_key(key(KeyCode::Home));
+    app.apply_log(id, lines(5000), true);
+    let screen = draw_with_regions(&mut app, 80, 20);
+    let height = app.regions.log_text.height as usize;
+    assert!(screen.contains("line 0 "), "{screen}");
+    assert_eq!(screen.matches("line ").count(), height, "{screen}");
+
+    // Still full after the pane grows underneath the stored offset.
+    let screen = draw_with_regions(&mut app, 80, 40);
+    let height = app.regions.log_text.height as usize;
+    assert_eq!(screen.matches("line ").count(), height, "{screen}");
+}
+
+/// A fetch that lands mid-drag is discarded, so a drag auto-scrolling near
+/// the top must not ask for one: each drag event would start another.
+#[test]
+fn dragging_does_not_request_history() {
+    let mut app = App::with_state(fixture());
+    let id = app.selected.unwrap();
+    app.fullscreen_log = true;
+    app.apply_log(id, lines(400), false);
+    app.follow = false;
+    app.log_offset = 360;
+    draw_with_regions(&mut app, 80, 20);
+    let r = app.regions.log_text;
+    let mouse = |kind, row| MouseEvent {
+        kind,
+        column: r.x + 2,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), r.y + 3));
+    for _ in 0..10 {
+        app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 0));
+    }
+    assert!(!app.wants_full_log(), "no fetch while dragging");
+
+    app.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 0));
+    app.on_key(key(KeyCode::PageUp));
+    assert!(app.wants_full_log(), "scrolling after release asks again");
 }

@@ -394,10 +394,10 @@ fn draw_log(f: &mut Frame, app: &App, area: Rect) {
     // the Paragraph untruncated — ratatui clips by display width, which is
     // unicode-safe (manual byte truncation panics on multibyte content).
     let lines: Vec<&str> = app.log.lines().collect();
-    let end = lines.len().saturating_sub(app.log_offset);
-    let start = end.saturating_sub(inner_height);
+    let window = app.log_window(lines.len(), inner_height);
+    let start = window.start;
     let sel = app.selection.as_ref().map(|s| s.ordered());
-    let text: Vec<Line> = lines[start..end]
+    let text: Vec<Line> = lines[window]
         .iter()
         .enumerate()
         .map(|(row, l)| {

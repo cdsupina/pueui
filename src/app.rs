@@ -306,7 +306,7 @@ impl App {
         } else if self.pin_top {
             // The scrollback window landing grows the log underneath the
             // viewport; Home means the start of the log, not of the tail.
-            self.log_offset = self.log.lines().count().saturating_sub(1);
+            self.log_offset = self.max_log_offset();
         }
     }
 
@@ -725,13 +725,26 @@ impl App {
         false
     }
 
-    /// Positive delta scrolls up (away from the tail, disabling follow);
-    /// negative scrolls back down, re-engaging follow at the bottom.
     /// One screenful of the log pane, for PgUp/PgDn. Falls back to a fixed
     /// step before the first draw has reported any geometry.
     fn log_page(&self) -> i64 {
         let h = self.regions.log_text.height as i64;
         if h > 1 { h - 1 } else { 10 }
+    }
+
+    /// Largest useful scroll offset: the first line at the top of a full
+    /// pane, rather than alone at the top of a blank one.
+    fn max_log_offset(&self) -> usize {
+        let height = self.regions.log_text.height.max(1) as usize;
+        self.log.lines().count().saturating_sub(height)
+    }
+
+    /// Which of `len` log lines a pane of `height` rows shows. Shared by
+    /// drawing and mouse mapping so they cannot disagree; keeps the pane full
+    /// when it grew (resize, fullscreen) after the offset was set.
+    pub fn log_window(&self, len: usize, height: usize) -> std::ops::Range<usize> {
+        let end = len.saturating_sub(self.log_offset).max(height.min(len));
+        end.saturating_sub(height)..end
     }
 
     /// Jump to the first line of the log. With only the tail loaded that is
@@ -741,18 +754,25 @@ impl App {
         self.follow = false;
         self.pin_top = true;
         self.request_full_log();
-        self.log_offset = self.log.lines().count().saturating_sub(1);
+        self.log_offset = self.max_log_offset();
     }
 
+    /// Positive delta scrolls up (away from the tail, disabling follow);
+    /// negative scrolls back down, re-engaging follow at the bottom.
     fn scroll_log(&mut self, delta: i64) {
         self.pin_top = false;
+        let max = self.max_log_offset();
+        // The pane may have grown since the offset was set.
+        self.log_offset = self.log_offset.min(max);
         if delta > 0 {
             self.follow = false;
-            let max = self.log.lines().count().saturating_sub(1);
             self.log_offset = (self.log_offset + delta as usize).min(max);
             // Approaching the top of the rolling tail: pull the scrollback
-            // window in behind it, so history is not walled off there.
-            if self.log_offset + SCROLLBACK_PREFETCH >= max {
+            // window in behind it, so history is not walled off there. Not
+            // mid-drag: apply_log discards the result then, so every further
+            // drag event would ask for the whole window again.
+            let dragging = self.selection.as_ref().is_some_and(|s| s.dragging);
+            if !dragging && self.log_offset + SCROLLBACK_PREFETCH >= max {
                 self.request_full_log();
             }
         } else {
@@ -868,9 +888,7 @@ impl App {
         if lines.is_empty() {
             return None;
         }
-        // Mirror draw_log's slice math: which content lines are on screen.
-        let end = lines.len().saturating_sub(self.log_offset);
-        let start = end.saturating_sub(r.height as usize);
+        let start = self.log_window(lines.len(), r.height as usize).start;
         let row = pos.y.clamp(r.y, r.y + r.height - 1) - r.y;
         let line = (start + row as usize).min(lines.len() - 1);
         let col = pos.x.clamp(r.x, r.x + r.width - 1) - r.x;
