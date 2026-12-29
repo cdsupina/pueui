@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
 use crate::app::{App, Modal, snip};
+use crate::limit::Panel;
 use crate::pueue::{Kind, Outcome, fmt_secs};
 
 /// Screen geometry captured while drawing, so mouse events can be routed to
@@ -130,6 +131,7 @@ pub fn draw(f: &mut Frame, app: &App) -> Regions {
             Color::Cyan,
             Alignment::Left,
         ),
+        Modal::Limit(panel) => draw_limit(f, app, panel, area),
     }
     regions
 }
@@ -194,6 +196,12 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect, regions: &mut Regions) {
         x += w + 1;
         spans.push(span);
         spans.push(Span::raw(" "));
+    }
+    if let Some(limit) = &app.limit {
+        spans.push(Span::styled(
+            format!(" limit {} ", limit.label()),
+            bold(fg(Color::Yellow)),
+        ));
     }
     if let Some(secs) = app.stale_secs() {
         spans.push(Span::styled(
@@ -459,7 +467,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             ))
         }
         None => Line::from(Span::styled(
-            " q quit  ? help  / filter  Tab group  x kill  d rm  r restart  </> reorder  p pause grp  a add",
+            " q quit  ? help  / filter  Tab group  x kill  d rm  r restart  </> reorder  p pause grp  l/L limit  a add",
             dim(),
         )),
     };
@@ -487,9 +495,11 @@ fn draw_dialog(
 ) {
     // Width: content-sized, in [30, area.width] with saturating math — a
     // huge body or a tiny terminal must never panic the sizing.
+    // The title counts too: it carries the instructions.
     let want = body
         .chars()
         .count()
+        .max(title.chars().count())
         .saturating_add(6)
         .min(u16::MAX as usize) as u16;
     let w = want.clamp(30.min(area.width), area.width);
@@ -511,8 +521,72 @@ fn draw_dialog(
     f.render_widget(para, rect);
 }
 
+/// The limit panel: a slider per resource, full width meaning no limit.
+fn draw_limit(f: &mut Frame, app: &App, panel: &Panel, area: Rect) {
+    const BAR: u64 = 24;
+    let slider = |name: &str, selected: bool, value: Option<f64>, total: u64, text: String| {
+        let filled = value.map_or(BAR, |v| {
+            let cells = (v / total.max(1) as f64 * BAR as f64).round() as u64;
+            cells.clamp(1, BAR)
+        }) as usize;
+        let style = if selected {
+            bold(fg(Color::Cyan))
+        } else {
+            Style::new()
+        };
+        Line::from(vec![
+            Span::styled(
+                format!(" {} {name:<7} ", if selected { "▸" } else { " " }),
+                style,
+            ),
+            Span::styled("█".repeat(filled), style),
+            Span::styled("░".repeat(BAR as usize - filled), dim()),
+            Span::styled(format!("  {text}"), style),
+        ])
+    };
+    let cpu = panel.limits.cpu_percent.map(|p| p as f64 / 100.0);
+    let mem = panel
+        .limits
+        .mem_bytes
+        .map(|b| b as f64 / (1u64 << 30) as f64);
+    let amount = |v: f64| format!("{}", (v * 10.0).round() / 10.0);
+    let cpu_text = match cpu {
+        Some(v) => format!("{} of {} threads", amount(v), panel.threads),
+        None => "no limit".into(),
+    };
+    let mem_text = match mem {
+        Some(v) => format!("{}G of {}G", amount(v), panel.gigs),
+        None => "no limit".into(),
+    };
+    let (now, keys) = match &app.limit {
+        Some(l) => (
+            format!(" now: limited to {}", l.label()),
+            " Enter apply  o turn off  Esc cancel",
+        ),
+        None => (" now: off, full speed".into(), " Enter turn on  Esc cancel"),
+    };
+    let text = vec![
+        Line::from(now),
+        Line::default(),
+        slider("CPU", !panel.on_memory, cpu, panel.threads, cpu_text),
+        slider("Memory", panel.on_memory, mem, panel.gigs, mem_text),
+        Line::default(),
+        Line::styled(" ↑↓ choose  ←→ change  r reset", dim()),
+        Line::styled(keys, dim()),
+    ];
+    let rect = centered(area, 60, text.len() as u16 + 2);
+    f.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(fg(Color::Cyan))
+        .title(" limit the queue ");
+    f.render_widget(Paragraph::new(text).block(block), rect);
+}
+
 fn draw_help(f: &mut Frame, area: Rect) {
-    let rect = centered(area, 84.min(area.width), 22.min(area.height));
+    // Sized to the text, plus borders: a fixed height silently cut off the end.
+    let height = crate::app::HELP_TEXT.lines().count() as u16 + 2;
+    let rect = centered(area, 84, height);
     f.render_widget(Clear, rect);
     let para = Paragraph::new(crate::app::HELP_TEXT)
         .wrap(Wrap { trim: false })

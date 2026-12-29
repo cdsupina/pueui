@@ -54,6 +54,8 @@ size 40x7.
 | `<` / `>` | move a queued task earlier / later in run order |
 | `p` | pause/start the current group |
 | `+`/`-` | group parallel slots (0 = unlimited, shown as ∞) |
+| `l` | limit the CPU and memory of everything the queue runs, on/off |
+| `L` | choose the amounts for that limit |
 | `c` | clean finished tasks in the group (confirm) |
 | `a` | add a task to the current group (runs in pueui's cwd — shown in the dialog) |
 | `R` refresh · `?` help · `q`/`Ctrl+C` quit | `Esc` closes/clears, never quits |
@@ -88,6 +90,27 @@ long log, and it stays pinned to the first line as the history arrives.
 
 Group-level actions target the filtered group, or the selected task's group under "All".
 The All view shows a `group` column; queued rows show their wait time dimmed in parentheses.
+
+## Limiting the queue
+
+`l` caps the CPU and memory of everything `pueued` runs, including tasks already
+running, for when you need the machine but don't want to pause. Press it again
+to go back to full speed.
+
+`L` opens a panel to choose the amounts, which `l` then uses. `↑`/`↓` choose a slider, `←`/`→` move it, `Home`/`End` jump to its ends;
+all the way right means no limit. `Enter` turns the limit on, or changes it if it
+already is, and `o` turns it off. `r` resets to the default, a quarter of the
+machine.
+
+The header shows `limit 8 cpu · 16G` while a limit is on. It belongs to the
+service, so it stays on after you quit pueui, until you turn it off or reboot.
+Your amounts are remembered in `~/.local/state/pueui/limit`. A stricter limit
+already set on the service itself is kept.
+
+It works through `systemctl --user set-property`, so `pueued` must run as a
+systemd user service. It covers the whole daemon, not one group or task. Memory
+is a soft cap: over it, tasks are slowed and swapped rather than killed. GPU use
+is not limited, and slowed-down tasks with timeouts can fail.
 
 ## Development
 

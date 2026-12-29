@@ -13,6 +13,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::Position;
 
+use crate::limit::{self, Limiter, Limits, Panel};
 use crate::pueue::{self, Kind, State};
 use crate::ui;
 
@@ -37,10 +38,13 @@ task         x  kill running/paused task         d  remove finished/queued
                                                         earlier / later
 group        p  pause/start group    +/-  parallel slots (0 = unlimited)
              c  clean finished tasks in group
+queue        l  limit CPU/memory of everything the queue runs, on/off
+             L  choose the amounts for that limit
 add          a  add a task to the current group (runs in pueui's cwd)
 misc         ?  help     q / Ctrl+C quit         Esc  close/clear (never quits)
 
-header:  name·N running / name⏸N paused, N = parallel slots (∞ = unlimited)
+header:  name·N running / name⏸N paused, N = parallel slots (∞ = unlimited);
+         `limit 8 cpu · 16G` = a limit is on (L to change it)
 list:    running/paused tasks are pinned in the box on top; below them,
          tasks are newest → oldest (scroll down for older history)
 logs come from `pueue log --json`; colors honor NO_COLOR / TERM=dumb.";
@@ -59,6 +63,7 @@ pub enum Modal {
     Confirm { prompt: String, args: Vec<String> },
     Add { input: String },
     Filter { input: String },
+    Limit(Panel),
 }
 
 /// A mouse text selection over the log, in content coordinates
@@ -81,9 +86,14 @@ impl Selection {
     }
 }
 
-/// A refresh result: the daemon state, plus the selected task's log and
-/// whether that log is a scrollback fetch rather than the rolling tail.
-type Snapshot = (Result<State, String>, Option<(u64, String, bool)>);
+/// A refresh result: the daemon state, the selected task's log and whether
+/// that log is a scrollback fetch rather than the rolling tail, and the
+/// active resource limit.
+type Snapshot = (
+    Result<State, String>,
+    Option<(u64, String, bool)>,
+    Option<Limits>,
+);
 
 /// Background refresher: fetches state + the selected task's log off the UI
 /// thread, so a slow or hung daemon can never freeze input.
@@ -118,7 +128,7 @@ fn spawn_refresher() -> Refresher {
                     let full = wf.swap(false, Ordering::Relaxed);
                     (id as u64, pueue::fetch_log(id as u64, full), full)
                 });
-                if tx.send((state, log)).is_err() {
+                if tx.send((state, log, limit::status())).is_err() {
                     return;
                 }
             }
@@ -159,6 +169,10 @@ pub struct App {
     pub selection: Option<Selection>,
     /// Pane geometry from the last draw, for routing mouse events.
     pub regions: ui::Regions,
+    /// The resource limit in force on the queue, if one is switched on.
+    pub limit: Option<Limits>,
+    /// Inert until `run`.
+    pub limiter: Limiter,
     last_ok: Option<Instant>,
     pending_g: bool,
     refresher: Option<Refresher>,
@@ -189,6 +203,8 @@ impl App {
             modal: Modal::None,
             selection: None,
             regions: ui::Regions::default(),
+            limit: None,
+            limiter: Limiter::INERT,
             last_ok: None,
             pending_g: false,
             refresher: None,
@@ -205,6 +221,7 @@ impl App {
 
     pub fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
         self.refresher = Some(spawn_refresher());
+        self.limiter = Limiter::LIVE;
         loop {
             self.drain_updates();
             if let Some((_, _, when)) = &self.toast
@@ -252,7 +269,8 @@ impl App {
         // overlap the borrow of the receiver.
         let snapshots: Vec<Snapshot> = refresher.rx.try_iter().collect();
         let got = !snapshots.is_empty();
-        for (state, log) in snapshots {
+        for (state, log, limit) in snapshots {
+            self.limit = limit;
             match state {
                 Ok(s) => {
                     self.state = Some(s);
@@ -474,6 +492,22 @@ impl App {
         ok
     }
 
+    /// Change the limit and report it. The panel stays open on a failure.
+    fn set_limit(&mut self, limits: Option<Limits>) {
+        match (self.limiter.set)(limits) {
+            Ok(limit) => {
+                self.limit = limit;
+                self.modal = Modal::None;
+                self.toast_ok(match limit {
+                    Some(l) => format!("whole queue limited to {}", l.label()),
+                    None => "queue limit off".into(),
+                });
+            }
+            Err(e) => self.toast_err(format!("limit: {e:#}")),
+        }
+        self.poke();
+    }
+
     /// Group targeted by group-level actions: the filtered one, else the
     /// selected task's, else "default".
     fn target_group(&self) -> String {
@@ -551,6 +585,28 @@ impl App {
                 }
                 return false;
             }
+            Modal::Limit(panel) => {
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => panel.on_memory = false,
+                    KeyCode::Down | KeyCode::Char('j') => panel.on_memory = true,
+                    KeyCode::Tab | KeyCode::BackTab => panel.on_memory = !panel.on_memory,
+                    KeyCode::Left | KeyCode::Char('h') => panel.step(false),
+                    KeyCode::Right | KeyCode::Char('l') => panel.step(true),
+                    KeyCode::Home => panel.jump(false),
+                    KeyCode::End => panel.jump(true),
+                    KeyCode::Char('r') => panel.reset(),
+                    KeyCode::Enter => {
+                        // Both sliders at "no limit" is the same as off.
+                        let l = panel.limits;
+                        self.set_limit((l != Limits::default()).then_some(l));
+                    }
+                    KeyCode::Char('o') => self.set_limit(None),
+                    KeyCode::Esc | KeyCode::Char('q') => self.modal = Modal::None,
+                    KeyCode::Char('c') if ctrl => self.modal = Modal::None,
+                    _ => {}
+                }
+                return false;
+            }
             Modal::Add { input } | Modal::Filter { input } => {
                 if ctrl {
                     match key.code {
@@ -567,10 +623,9 @@ impl App {
                     }
                     KeyCode::Enter => {
                         let text = input.trim().to_string();
-                        let is_add = matches!(self.modal, Modal::Add { .. });
-                        self.modal = Modal::None;
-                        if is_add {
-                            if !text.is_empty() {
+                        match std::mem::replace(&mut self.modal, Modal::None) {
+                            Modal::Add { .. } if text.is_empty() => {}
+                            Modal::Add { .. } => {
                                 let group = self.target_group();
                                 self.do_action(vec![
                                     "add".into(),
@@ -580,9 +635,10 @@ impl App {
                                     text,
                                 ]);
                             }
-                        } else {
-                            self.search = (!text.is_empty()).then_some(text);
-                            self.select_default();
+                            _ => {
+                                self.search = (!text.is_empty()).then_some(text);
+                                self.select_default();
+                            }
                         }
                     }
                     KeyCode::Char(c) if input.len() < MAX_INPUT => input.push(c),
@@ -715,6 +771,13 @@ impl App {
                     args: vec!["clean".into(), "-g".into(), group],
                 };
             }
+            KeyCode::Char('l') if self.limit.is_some() => self.set_limit(None),
+            KeyCode::Char(c @ ('l' | 'L')) => match (self.limiter.open)() {
+                Ok(panel) if c == 'L' => self.modal = Modal::Limit(panel),
+                // The amounts the panel would open with: the last ones used.
+                Ok(panel) => self.set_limit(Some(panel.limits)),
+                Err(e) => self.toast_err(format!("limit: {e:#}")),
+            },
             KeyCode::Char('a') => {
                 self.modal = Modal::Add {
                     input: String::new(),
@@ -796,7 +859,9 @@ impl App {
                 }
                 return;
             }
-            Modal::Confirm { .. } | Modal::Add { .. } | Modal::Filter { .. } => return,
+            Modal::Confirm { .. } | Modal::Add { .. } | Modal::Filter { .. } | Modal::Limit(_) => {
+                return;
+            }
             Modal::None => {}
         }
         let (log, header) = (self.regions.log, self.regions.header);
